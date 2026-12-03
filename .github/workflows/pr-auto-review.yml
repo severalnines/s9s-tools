@@ -1,11 +1,14 @@
-# PR Auto-Review -- SDLC automated approval path (a)  (CLUS-9757)
+# PR Auto-Review -- SDLC automated approval paths (a) and (c)  (CLUS-9757)
 #
 # Policy (Secure SDLC, SOC2): every change to a protected branch is approved before merge by a
 # reviewer other than its author, either
 #   (a) automatically, by this workflow under the service-account-teamcity account, when the PR
 #       carries test evidence ("-- proof --": a test that fails without the change and passes with
 #       it) and an impact analysis ("-- blast radius --"); or
-#   (b) by an authorized human developer other than the author.
+#   (b) by an authorized human developer other than the author; or
+#   (c) automatically, for pull requests created by the cherry-pick automation, when the original
+#       change was approved through path (a) or (b) and the cherry-pick applies without manual
+#       changes.
 #
 # What this workflow does, on a PR carrying the `auto-review` label:
 #   * infra / test repositories (AUTO_REPOS below): approves automatically.
@@ -18,6 +21,15 @@
 #     comment, updated in place) lists the evaluated comments with links and the verdict/reasoning
 #     for each. When something is missing or insufficient, the status comment says what, so the
 #     author can fix it or ask a human for review (path b).
+#
+# Forward-ports (path c, no label needed): PRs opened by `github-actions[bot]` from the cherry-pick
+# automation (release-inc-cherrypick `cherrypick-pr<N>-to-<branch>`, patch-to-release
+# `[KEY-]patch-<N>-to-<branch>`) are approved when parent #N is merged and approved -- walking the
+# chain of cherry-pick hops back to the original PR -- and every commit is the automation's
+# unchanged copy of a parent commit. No approval when the original was merged without an approval
+# (break-glass) or when anyone pushed manual changes. Those PRs are created with GITHUB_TOKEN, which
+# fires no pull_request events, so they are swept when a cherry-pick workflow run completes
+# (workflow_run) and whenever a PR is merged (a parent merging after its patch PR was opened).
 #
 # It never merges, never requests changes and never checks out or runs code from the PR.
 #
@@ -34,7 +46,11 @@ name: PR Auto-Review
 
 on:
   pull_request:
-    types: [labeled, ready_for_review]
+    types: [labeled, ready_for_review, closed]
+  # The cherry-pick automation finished -> sweep its (GITHUB_TOKEN-created, event-less) PRs.
+  workflow_run:
+    workflows: ["Incremental Release PR (cherry-pick)", "Patch to Previous Release"]
+    types: [completed]
   # Posting or editing a "-- blast radius --" / "-- proof --" comment re-evaluates the PR.
   # (issue_comment runs the default-branch copy of this file, which is the same file.)
   issue_comment:
@@ -62,7 +78,8 @@ permissions:
   copilot-requests: write
 
 concurrency:
-  group: pr-auto-review-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+  # Sweeps (forward-ports) share one group so two sweeps never approve the same PR twice.
+  group: pr-auto-review-${{ (github.event_name == 'workflow_run' || github.event.action == 'closed') && 'sweep' || (github.event.pull_request.number || github.event.issue.number || inputs.pr_number) }}
   cancel-in-progress: false
 
 jobs:
@@ -70,7 +87,10 @@ jobs:
     # Cheap event filter; the scripts re-check the live PR state anyway.
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' &&
+      github.event_name == 'workflow_run' ||
+      (github.event_name == 'pull_request' && github.event.action == 'closed' &&
+        github.event.pull_request.merged) ||
+      (github.event_name == 'pull_request' && github.event.action != 'closed' &&
         contains(github.event.pull_request.labels.*.name, 'auto-review') &&
         (github.event.action != 'labeled' || github.event.label.name == 'auto-review')) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
@@ -88,7 +108,8 @@ jobs:
       MODEL: ${{ vars.AUTO_REVIEW_MODEL || 'gpt-5.6-sol' }}
     steps:
       # ---------------------------------------------------------------------------------------
-      # 1. Gate on the live PR state, approve infra/test repos, collect the evidence comments.
+      # 1. Gate on the live PR state, approve forward-ports (path c) and infra/test repos,
+      #    collect the evidence comments.
       # ---------------------------------------------------------------------------------------
       - name: Collect evidence
         id: collect
@@ -116,6 +137,152 @@ jobs:
 
             const { data: me } = await github.rest.users.getAuthenticated();
             const bot = me.login;
+
+            // ---- path (c): automatic forward-ports by the cherry-pick automation ------------
+            const CP_BOT = 'github-actions[bot]';
+            const CP_COMMITTER = 'github-actions[bot]@users.noreply.github.com';
+            const cpParent = p => {  // parent PR number of a bot cherry-pick PR, else null
+              if (p.user?.login !== CP_BOT) return null;
+              const m = p.head.ref.match(/^cherrypick-pr(\d+)-to-/) || p.head.ref.match(/(?:^|-)patch-(\d+)-to-/);
+              return m ? Number(m[1]) : null;
+            };
+            const getPr = async n => (await github.rest.pulls.get({ owner, repo, pull_number: n })).data;
+            const listCommits = n => github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: n, per_page: 100 });
+            const prLink = p => `[#${p.number}](${p.html_url})`;
+
+            // Valid approval of a merged, human-opened PR: each reviewer's last decisive review before
+            // the merge, by someone other than the author. A human approval is path (b); an approval
+            // by this workflow ("PR Auto-Review: approved", not a forward-port) is path (a). The
+            // retired LLM risk review ("Auto-approved by Engineering Agent", before CLUS-9757) checked
+            // no blast radius / proof, so it is reported but does not count.
+            async function approvalOf(p) {
+              const revs = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: p.number, per_page: 100 });
+              const last = new Map();
+              for (const r of revs) {
+                if (!r.user || r.user.login === p.user.login) continue;
+                if (p.merged_at && r.submitted_at && r.submitted_at > p.merged_at) continue;
+                if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)) last.set(r.user.login, r);
+              }
+              const ok = [...last.values()].filter(r => r.state === 'APPROVED');
+              const human = ok.find(r => r.user.type === 'User' && r.user.login !== bot);
+              if (human) return { kind: 'human', login: human.user.login, url: human.html_url };
+              const mine = ok.filter(r => r.user.login === bot);
+              const auto = mine.find(r => /PR Auto-Review: approved/.test(r.body || '') && !/forward-port/.test(r.body || ''));
+              if (auto) return { kind: 'auto-review', login: bot, url: auto.html_url };
+              // Infra/test repos: path (a) is the label alone, so any earlier bot approval is equivalent.
+              if (mine.length && mode === 'auto') return { kind: 'auto-review', login: bot, url: mine[0].html_url };
+              if (mine.length) return { kind: 'legacy', login: bot, url: mine[0].html_url };
+              return null;
+            }
+
+            // Clean = every commit was committed by the cherry-pick automation and is one of the
+            // parent's commits (same author + message): nobody pushed manual changes on top.
+            async function cleanCheck(p, parent) {
+              const key = c => `${c.commit.author?.email}\n${(c.commit.message || '').trim()}`;
+              const known = new Set((await listCommits(parent.number)).map(key));
+              if (parent.merged_at && parent.merge_commit_sha) {
+                const { data: mc } = await github.rest.repos.getCommit({ owner, repo, ref: parent.merge_commit_sha });
+                known.add(key(mc));
+              }
+              const commits = await listCommits(p.number);
+              const bad = commits.filter(c => c.commit.committer?.email !== CP_COMMITTER || !known.has(key(c)));
+              return { ok: commits.length > 0 && !bad.length, count: commits.length,
+                       bad: bad.map(c => `\`${c.sha.slice(0, 10)}\` (committer: ${c.commit.committer?.name || '?'})`) };
+            }
+
+            const otherPaths = 'Use the normal path instead: the `auto-review` label with `-- blast radius --` and ' +
+              '`-- proof --` comments (path a), or a review by a developer other than the author (path b).';
+            async function forwardPort(p) {
+              const headLine = `**Head commit:** \`${p.head.sha.slice(0, 10)}\``;
+              const deny = why => ({ state: 'deny', body:
+                `### 🚫 PR Auto-Review: not approved (forward-port)\n\n${headLine}\n\n${why}\n\n${otherPaths}` });
+              const parent = await getPr(cpParent(p));
+              const clean = await cleanCheck(p, parent);
+              if (!clean.ok) return deny(`This PR is not a clean cherry-pick of ${prLink(parent)}: ` + (clean.count
+                ? `commit(s) ${clean.bad.join(', ')} are not the cherry-pick automation's copies of ${prLink(parent)}'s commits (manual changes).`
+                : 'it has no commits.'));
+              // Walk clean automation hops back to the first human-opened PR (the original change, or
+              // a manual cherry-pick such as a conflict resolution) and use THAT PR's own approval.
+              // Approvals on automation hops are ignored: they are often the change's own author.
+              const chain = [parent];
+              let cur = parent;
+              for (let hop = 0; hop < 15; hop++) {
+                if (!cur.merged_at) return { state: 'wait', body:
+                  `### ⏳ PR Auto-Review: waiting for the parent PR (forward-port)\n\n${headLine}\n\n` +
+                  `This is an automatic cherry-pick of ${prLink(parent)}` + (cur !== parent ? ` (chain back to ${prLink(cur)})` : '') +
+                  `, and ${prLink(cur)} is not merged yet. It is re-checked automatically when a PR is merged, and approved ` +
+                  `once the original change is merged with an approval (path a or b).` };
+                const upNo = cpParent(cur);
+                if (upNo === null) {
+                  const who = `${prLink(cur)} (opened by @${cur.user.login}, merged ${cur.merged_at.slice(0, 10)})`;
+                  const appr = await approvalOf(cur);
+                  if (!appr) return deny(`${who} was merged **without an approval** from a reviewer other than its author ` +
+                    `(admin / break-glass bypass), so its forward-ports cannot be approved automatically.`);
+                  if (appr.kind === 'legacy') return deny(`${who} was approved only by the retired LLM risk review ` +
+                    `([review](${appr.url}), before CLUS-9757), which checked no \`-- blast radius --\` / \`-- proof --\`; ` +
+                    `that is not path (a), so its forward-ports cannot be approved automatically.`);
+                  const how = appr.kind === 'human'
+                    ? `@${appr.login} -- human review, path (b) ([approval](${appr.url}))`
+                    : `auto-review -- path (a) ([approval](${appr.url}))`;
+                  const chainLine = chain.length > 1 ? `\n**Chain:** ${[p, ...chain].map(prLink).join(' ← ')}` : '';
+                  return { state: 'approve', body:
+                    `### ✅ PR Auto-Review: approved (automatic forward-port, path c)\n\n` +
+                    `**Cherry-pick of:** ${prLink(parent)} -- merged ${parent.merged_at.slice(0, 10)}${chainLine}\n` +
+                    `**Original change:** ${who} -- approved by ${how}\n` +
+                    `**Clean cherry-pick:** ${clean.count} commit(s), all created by the cherry-pick automation and ` +
+                    `identical (author + message) to ${prLink(parent)}'s commits` +
+                    (chain.length > 1 ? '; every automation hop in the chain is clean too' : '') + `\n${headLine}\n\n` +
+                    `_Pull requests created by the cherry-pick automation are approved automatically when the original ` +
+                    `change was approved through path (a) or (b) and the cherry-pick applies without manual changes (CLUS-9757)._` };
+                }
+                const up = await getPr(upNo);
+                const hc = await cleanCheck(cur, up);
+                if (!hc.ok) return deny(`Cherry-pick hop ${prLink(cur)} carried manual changes ` +
+                  `(${hc.bad.join(', ') || 'no commits'}), so the chain back to the original change is not clean.`);
+                chain.push(up);
+                cur = up;
+              }
+              return deny('The cherry-pick chain is longer than 15 hops; not evaluated.');
+            }
+
+            async function upsertStatusFor(n, body) {
+              const full = `${STATUS_MARK}\n${body}`;
+              const cs = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: n, per_page: 100 });
+              const prev = cs.filter(c => c.user?.login === bot && c.body?.includes(STATUS_MARK)).pop();
+              if (prev && prev.body.trim() === full.trim()) return;  // unchanged: no noise on sweeps
+              if (dryRun) return core.info(`[dry-run] #${n} status comment:\n${full}`);
+              if (prev) await github.rest.issues.updateComment({ owner, repo, comment_id: prev.id, body: full });
+              else await github.rest.issues.createComment({ owner, repo, issue_number: n, body: full });
+            }
+            async function handleForwardPort(p) {
+              const revs = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: p.number, per_page: 100 });
+              if (revs.some(r => r.user?.login === bot && r.state === 'APPROVED' && r.commit_id === p.head.sha)) {
+                return core.info(`#${p.number}: already approved by ${bot} at the current head`);
+              }
+              const res = await forwardPort(p);
+              core.notice(`#${p.number} forward-port of #${cpParent(p)}: ${res.state}`);
+              if (res.state === 'approve') {
+                if (dryRun) core.info(`[dry-run] #${p.number} APPROVE:\n${res.body}`);
+                else await github.rest.pulls.createReview({ owner, repo, pull_number: p.number,
+                  commit_id: p.head.sha, event: 'APPROVE', body: res.body });
+              }
+              await upsertStatusFor(p.number, res.body);
+            }
+
+            // Sweep: a cherry-pick workflow run completed, or a PR was merged (may unblock waiting
+            // forward-ports or create new ones further down the chain).
+            if (context.eventName === 'workflow_run' ||
+                (context.eventName === 'pull_request' && context.payload.action === 'closed')) {
+              core.setOutput('stage', 'done');
+              const open = await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+              const cps = open.filter(p => !p.draft && cpParent(p) !== null);
+              core.info(`sweep (${context.eventName}): ${cps.length} open cherry-pick PR(s) in ${owner}/${repo}`);
+              for (const p of cps) {
+                try { await handleForwardPort(p); } catch (e) { core.warning(`#${p.number}: ${e.message}`); }
+              }
+              return;
+            }
+
             const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
             const head = pr.head.sha;
             const short = head.slice(0, 10);
@@ -125,6 +292,7 @@ jobs:
             const labels = pr.labels.map(l => l.name.toLowerCase());
             if (pr.state !== 'open') return core.notice(`PR is ${pr.state} -- nothing to do`);
             if (pr.draft) return core.notice('PR is a draft -- nothing to do until it is ready for review');
+            if (cpParent(pr) !== null) return handleForwardPort(pr);  // path (c), no label needed
             if (!labels.includes(LABEL)) return core.notice(`PR has no '${LABEL}' label -- nothing to do`);
 
             const reviews = await github.paginate(github.rest.pulls.listReviews,
