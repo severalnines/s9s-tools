@@ -155,6 +155,11 @@ class UtS9sRpcClient : public S9sUnitTest
         bool testPoolModeReadinessMccPackage();
         bool testRemoveOpenBao();
         bool testStopStartOpenBao();
+        bool testRestoreBackupPlain();
+        bool testRestoreBackupPlainForce();
+        bool testRestoreBackupElastic();
+        bool testRestoreBackupElasticForce();
+        bool testRestoreBackupElasticTimeout();
 };
 
 class S9sRpcClientTester : public S9sRpcClient

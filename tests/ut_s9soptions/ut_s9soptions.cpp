@@ -97,6 +97,9 @@ UtS9sOptions::runTest(const char *testName)
     PERFORM_TEST(testShardId, retval);
     PERFORM_TEST(testIncludeShardsInfo, retval);
     PERFORM_TEST(testEditShard, retval);
+    PERFORM_TEST(testElasticRestoreOptions, retval);
+    PERFORM_TEST(testElasticRestoreLists, retval);
+    PERFORM_TEST(testElasticRestoreTimeoutMinutes, retval);
 
     return retval;
 }
@@ -2866,6 +2869,252 @@ UtS9sOptions::testShardId()
         options = S9sOptions::instance();
         S9S_VERIFY(!options->readOptions(&argc3, (char **)argv3));
         S9S_COMPARE(options->errorString(), expected);
+        S9S_COMPARE(options->exitStatus(), S9sOptions::BadOptions);
+    }
+
+    S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * Testing the options that select what an Elasticsearch or OpenSearch restore
+ * brings back, and the combinations the client refuses before any request.
+ */
+bool
+UtS9sOptions::testElasticRestoreOptions()
+{
+    S9sOptions *options = S9sOptions::instance();
+
+    const auto readWith = [&options](std::vector<const char *> extra) -> bool
+    {
+        std::vector<const char *> argv = {
+            "/bin/s9s", "backup", "--cluster-id=1", "--backup-id=5" };
+
+        argv.insert(argv.end(), extra.begin(), extra.end());
+        argv.push_back(nullptr);
+
+        int argc = argv.size() - 1;
+
+        S9sOptions::uninit();
+        options = S9sOptions::instance();
+        return options->readOptions(&argc, (char **)argv.data());
+    };
+
+    // Every selecting option together is accepted.
+    S9S_VERIFY(readWith({
+            "--restore",
+            "--elastic-restore-indices=logs-*, metrics",
+            "--elastic-restore-rename-pattern=(.+)",
+            "--elastic-restore-rename-replacement=restored_$1",
+            "--elastic-restore-cluster-state",
+            "--elastic-restore-feature-states=security,kibana" }));
+    S9S_VERIFY(!options->hasForceOption());
+
+    // The rename options are accepted with --force, which a rename restore
+    // needs while the cluster has a closed index, and --force is kept.
+    S9S_VERIFY(readWith({
+            "--restore",
+            "--elastic-restore-rename-pattern=(.+)",
+            "--elastic-restore-rename-replacement=restored_$1",
+            "--force" }));
+    S9S_VERIFY(options->hasForceOption());
+    S9S_VERIFY(options->force());
+
+    // A full cluster restore may take the cluster state with it.
+    S9S_VERIFY(readWith({
+            "--restore",
+            "--elastic-restore-full-cluster",
+            "--elastic-restore-cluster-state" }));
+
+    const struct { std::vector<const char *> extra; const char *error; }
+    refused[] = {
+        { { "--restore", "--elastic-restore-rename-pattern=(.+)" },
+          "The --elastic-restore-rename-pattern and "
+          "--elastic-restore-rename-replacement options must be given "
+          "together." },
+        { { "--restore", "--elastic-restore-rename-replacement=restored_$1" },
+          "The --elastic-restore-rename-pattern and "
+          "--elastic-restore-rename-replacement options must be given "
+          "together." },
+        // An empty pattern matches between every two characters; the
+        // controller refuses it, so the client does before sending the job.
+        { { "--restore", "--elastic-restore-rename-pattern=",
+            "--elastic-restore-rename-replacement=restored_$1" },
+          "The --elastic-restore-rename-pattern option is empty: it matches "
+          "between every two characters and renames every item. Leave out "
+          "both rename options to restore the original names." },
+        { { "--restore", "--elastic-restore-feature-states=security" },
+          "The --elastic-restore-feature-states option needs "
+          "--elastic-restore-cluster-state." },
+        { { "--restore", "--elastic-restore-full-cluster",
+            "--elastic-restore-indices=logs-*" },
+          "The --elastic-restore-full-cluster option restores every index, "
+          "it can not be used with --elastic-restore-indices, "
+          "--elastic-restore-rename-pattern, "
+          "--elastic-restore-rename-replacement or "
+          "--elastic-restore-feature-states." },
+        { { "--restore", "--elastic-restore-full-cluster",
+            "--elastic-restore-rename-pattern=(.+)",
+            "--elastic-restore-rename-replacement=restored_$1" },
+          "The --elastic-restore-full-cluster option restores every index, "
+          "it can not be used with --elastic-restore-indices, "
+          "--elastic-restore-rename-pattern, "
+          "--elastic-restore-rename-replacement or "
+          "--elastic-restore-feature-states." },
+        { { "--restore", "--elastic-restore-full-cluster",
+            "--elastic-restore-cluster-state",
+            "--elastic-restore-feature-states=security" },
+          "The --elastic-restore-full-cluster option restores every index, "
+          "it can not be used with --elastic-restore-indices, "
+          "--elastic-restore-rename-pattern, "
+          "--elastic-restore-rename-replacement or "
+          "--elastic-restore-feature-states." },
+        { { "--restore", "--elastic-restore-indices= , " },
+          "The --elastic-restore-indices option needs a comma separated "
+          "list of names." },
+        { { "--restore", "--elastic-restore-cluster-state",
+            "--elastic-restore-feature-states=" },
+          "The --elastic-restore-feature-states option needs a comma "
+          "separated list of names." },
+        { { "--create", "--elastic-restore-cluster-state" },
+          "The --elastic-restore-* options can only be used with "
+          "--restore." },
+    };
+
+    for (const auto &entry : refused)
+    {
+        S9S_VERIFY(!readWith(entry.extra));
+        S9S_COMPARE(options->errorString(), entry.error);
+        S9S_COMPARE(options->exitStatus(), S9sOptions::BadOptions);
+    }
+
+    S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * Testing how the list options of an Elasticsearch or OpenSearch restore are
+ * split: a comma, a space or both separate the names, so no name reaches the
+ * controller with a space in it.
+ */
+bool
+UtS9sOptions::testElasticRestoreLists()
+{
+    S9sOptions *options = S9sOptions::instance();
+
+    const struct { const char *option; const char *key; } lists[] = {
+        { "--elastic-restore-indices=", "elastic_restore_indices" },
+        { "--elastic-restore-feature-states=",
+          "elastic_restore_feature_states" },
+    };
+    const char *values[] = {
+        "security,kibana", "security, kibana", "security kibana" };
+
+    for (const auto &list : lists)
+    {
+        for (const char *value : values)
+        {
+            S9sString   argument = S9sString(list.option) + value;
+            const char *argv[] = {
+                "/bin/s9s", "backup", "--restore", "--cluster-id=1",
+                "--backup-id=5", "--elastic-restore-cluster-state",
+                argument.c_str(), nullptr };
+            int         argc = sizeof(argv) / sizeof(char *) - 1;
+
+            S9sOptions::uninit();
+            options = S9sOptions::instance();
+            S9S_VERIFY(options->readOptions(&argc, (char **)argv));
+
+            S9sVariantList names =
+                options->elasticRestoreOptions().at(list.key).toVariantList();
+            S9sString      joined;
+
+            for (const S9sVariant &name : names)
+                joined += "[" + name.toString() + "]";
+
+            S9S_COMPARE(argument + " -> " + joined,
+                    argument + " -> [security][kibana]");
+        }
+    }
+
+    S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * Testing the minutes a full cluster restore waits for the restore to
+ * complete: a whole number from 1 to 43200, only with a full cluster restore.
+ */
+bool
+UtS9sOptions::testElasticRestoreTimeoutMinutes()
+{
+    S9sOptions *options = S9sOptions::instance();
+
+    const auto readWith = [&options](std::vector<const char *> extra) -> bool
+    {
+        std::vector<const char *> argv = {
+            "/bin/s9s", "backup", "--restore", "--cluster-id=1",
+            "--backup-id=5" };
+
+        argv.insert(argv.end(), extra.begin(), extra.end());
+        argv.push_back(nullptr);
+
+        int argc = argv.size() - 1;
+
+        S9sOptions::uninit();
+        options = S9sOptions::instance();
+        return options->readOptions(&argc, (char **)argv.data());
+    };
+
+    // Both ends of the range are accepted.
+    for (const char *minutes : {
+            "--elastic-restore-timeout-minutes=1",
+            "--elastic-restore-timeout-minutes=43200" })
+    {
+        S9S_VERIFY(readWith({ "--elastic-restore-full-cluster", minutes }));
+    }
+
+    const char *needsFullCluster =
+        "The --elastic-restore-timeout-minutes option needs "
+        "--elastic-restore-full-cluster.";
+    const char *notWhole =
+        "The --elastic-restore-timeout-minutes option needs a whole number "
+        "of minutes.";
+    const char *outOfRange =
+        "The --elastic-restore-timeout-minutes option must be between 1 and "
+        "43200.";
+
+    const struct { std::vector<const char *> extra; const char *error; }
+    refused[] = {
+        { { "--elastic-restore-timeout-minutes=60" }, needsFullCluster },
+        { { "--elastic-restore-cluster-state",
+            "--elastic-restore-timeout-minutes=60" }, needsFullCluster },
+        { { "--elastic-restore-full-cluster",
+            "--elastic-restore-timeout-minutes=abc" }, notWhole },
+        { { "--elastic-restore-full-cluster",
+            "--elastic-restore-timeout-minutes=1.5" }, notWhole },
+        { { "--elastic-restore-full-cluster",
+            "--elastic-restore-timeout-minutes=60m" }, notWhole },
+        { { "--elastic-restore-full-cluster",
+            "--elastic-restore-timeout-minutes=" }, notWhole },
+        // strtoll() skips leading white space; the check does not.
+        { { "--elastic-restore-full-cluster",
+            "--elastic-restore-timeout-minutes= 5" }, notWhole },
+        { { "--elastic-restore-full-cluster",
+            "--elastic-restore-timeout-minutes=0" }, outOfRange },
+        { { "--elastic-restore-full-cluster",
+            "--elastic-restore-timeout-minutes=-5" }, outOfRange },
+        { { "--elastic-restore-full-cluster",
+            "--elastic-restore-timeout-minutes=43201" }, outOfRange },
+        { { "--elastic-restore-full-cluster",
+            "--elastic-restore-timeout-minutes=99999999999999999999" },
+          outOfRange },
+    };
+
+    for (const auto &entry : refused)
+    {
+        S9S_VERIFY(!readWith(entry.extra));
+        S9S_COMPARE(options->errorString(), entry.error);
         S9S_COMPARE(options->exitStatus(), S9sOptions::BadOptions);
     }
 

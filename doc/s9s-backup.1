@@ -385,6 +385,98 @@ s9s backup \\
     --log
 .fi
 
+.TP
+.BI \-\^\-elastic\-restore\-indices= LIST
+The indices to restore, a comma separated list of names or patterns. Applies
+to Elasticsearch and OpenSearch restores.
+
+.B EXAMPLE
+.nf
+s9s backup \\
+    --restore \\
+    --cluster-id=1 \\
+    --backup-id=10 \\
+    --elastic-restore-indices="logs-*,metrics" \\
+    --log
+.fi
+
+.TP
+.BI \-\^\-elastic\-restore\-rename\-pattern= REGEX
+Restore the indices whose names match \fIREGEX\fR under new names, built with
+\fB\-\-elastic\-restore\-rename\-replacement\fR. Applies to Elasticsearch and
+OpenSearch restores and needs \fB\-\-elastic\-restore\-rename\-replacement\fR.
+\fIREGEX\fR is a Java regular expression, read by Elasticsearch and OpenSearch.
+An empty \fIREGEX\fR is refused, because it matches between every two
+characters and renames every item.
+A new name already taken by an open index, an alias or a data stream makes the
+restore fail before anything is restored. While the cluster has a closed index
+the restore is refused unless \fB\-\-force\fR is given, because a renamed index
+that lands on a closed index replaces it. A rename alone needs \fB\-\-force\fR
+typed; with \fB\-\-elastic\-restore\-cluster\-state\fR the force that option
+sets lets the rename replace a closed index without \fB\-\-force\fR.
+
+.TP
+.BI \-\^\-elastic\-restore\-rename\-replacement= STRING
+The new name of the indices \fB\-\-elastic\-restore\-rename\-pattern\fR
+matches; groups of the pattern are referred to as $1, $2 and so on. Applies to
+Elasticsearch and OpenSearch restores and needs
+\fB\-\-elastic\-restore\-rename\-pattern\fR.
+A new name already taken by an open index, an alias or a data stream makes the
+restore fail before anything is restored; while the cluster has a closed index
+the restore needs \fB\-\-force\fR.
+
+.B EXAMPLE
+.nf
+s9s backup \\
+    --restore \\
+    --cluster-id=1 \\
+    --backup-id=10 \\
+    --elastic-restore-rename-pattern="(.+)" \\
+    --elastic-restore-rename-replacement='restored_$1' \\
+    --log
+.fi
+
+.TP
+.B \-\^\-elastic\-restore\-cluster\-state
+Restore the cluster state of the snapshot too. Elasticsearch only.
+The option replaces the persistent settings, index templates, ingest pipelines
+and ILM policies of the target cluster, so it sets the force option of the job
+itself; \fB\-\-force\fR need not be typed. With
+\fB\-\-elastic\-restore\-rename\-pattern\fR that force also lets a renamed index
+replace a closed index.
+
+.TP
+.BI \-\^\-elastic\-restore\-feature\-states= LIST
+The feature states to restore with the cluster state, a comma separated list
+of names. Elasticsearch only; needs \fB\-\-elastic\-restore\-cluster\-state\fR.
+
+.TP
+.B \-\^\-elastic\-restore\-full\-cluster
+Delete every index and data stream of the cluster, then restore the whole
+snapshot. Stop the clients of the cluster first. Elasticsearch only; can
+not be used with \fB\-\-elastic\-restore\-indices\fR, the rename options or
+\fB\-\-elastic\-restore\-feature\-states\fR.
+The option deletes every index and data stream of the target cluster, so it
+sets the force option of the job itself; \fB\-\-force\fR need not be typed.
+
+.B EXAMPLE
+.nf
+s9s backup \\
+    --restore \\
+    --cluster-id=1 \\
+    --backup-id=10 \\
+    --elastic-restore-full-cluster \\
+    --elastic-restore-cluster-state \\
+    --log
+.fi
+
+.TP
+.BI \-\^\-elastic\-restore\-timeout\-minutes= N
+How many minutes the full cluster restore waits for the restore to complete,
+a whole number from 1 to 43200. The controller waits 1440 minutes (one day)
+when the option is not given. Elasticsearch only; needs
+\fB\-\-elastic\-restore\-full\-cluster\fR.
+
 
 .TP
 .B \-\^\-save\-cluster\-info
@@ -726,6 +818,15 @@ this option with your desired path if you want to target to another location.
 .BI \-\^\-keep\-temp\-dir
 Specify this option if you want to retain your archive files from the temporary
 directory.
+
+.TP
+.B \-\^\-force
+With \fB\-\-restore\-controller\fR, overwrite the conflicting files left behind
+by a previous restore. With \fB\-\-restore\fR the option is copied into the
+data of the restore job. An Elasticsearch or OpenSearch restore that renames
+indices needs it while the cluster has a closed index;
+\fB\-\-elastic\-restore\-cluster\-state\fR and
+\fB\-\-elastic\-restore\-full\-cluster\fR set it themselves.
 
 .\"
 .\" The backup format string.

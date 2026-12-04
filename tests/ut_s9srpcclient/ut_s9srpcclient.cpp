@@ -307,6 +307,11 @@ UtS9sRpcClient::runTest(
     PERFORM_TEST(testPoolModeReadinessMccPackage, retval);
     PERFORM_TEST(testRemoveOpenBao, retval);
     PERFORM_TEST(testStopStartOpenBao, retval);
+    PERFORM_TEST(testRestoreBackupPlain, retval);
+    PERFORM_TEST(testRestoreBackupPlainForce, retval);
+    PERFORM_TEST(testRestoreBackupElastic, retval);
+    PERFORM_TEST(testRestoreBackupElasticForce, retval);
+    PERFORM_TEST(testRestoreBackupElasticTimeout, retval);
 
     return retval;
 }
@@ -6053,6 +6058,320 @@ UtS9sRpcClient::testStopStartOpenBao()
             "10.16.186.3");
     // Default port: no "port" key, the controller applies its default.
     S9S_VERIFY(!payload.valueByPath("/job/job_spec/job_data").toVariantMap().contains("port"));
+
+    S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * The job_data of a plain "s9s backup --restore", pinned whole so that new
+ * restore options can not change the request of a restore that does not use
+ * them.
+ */
+bool
+UtS9sRpcClient::testRestoreBackupPlain()
+{
+    const char *argv[] = { "/bin/s9s", "backup", "--restore",
+                           "--cluster-id=1", "--backup-id=5", nullptr };
+    int         argc   = sizeof(argv) / sizeof(char *) - 1;
+
+    S9sOptions::uninit();
+    S9S_VERIFY(S9sOptions::instance()->readOptions(&argc, (char **)argv));
+
+    S9sRpcClientTester client;
+    S9S_VERIFY(client.restoreBackup());
+
+    S9sVariantMap payload = client.lastPayload();
+    S9sVariantMap jobData =
+        payload.valueByPath("/job/job_spec/job_data").toVariantMap();
+    S9sVariantMap expected;
+
+    expected["backupid"]                      = 5;
+    expected["bootstrap"]                     = true;
+    expected["backup_datadir_before_restore"] = false;
+    // The key file every job carries, from the config or $HOME.
+    expected["ssh_keyfile"] = S9sOptions::instance()->osKeyFile();
+
+    S9S_COMPARE(client.uri(0), "/v2/jobs/");
+    S9S_COMPARE(
+            payload.valueByPath("/job/job_spec/command").toString(),
+            "restore_backup");
+    S9S_COMPARE(jobData.toString(), expected.toString());
+    S9S_COMPARE((int) jobData.size(), (int) expected.size());
+
+    S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * The job_data of "s9s backup --restore --force", pinned whole: --force adds
+ * "force": true to a restore that uses no Elasticsearch option and changes
+ * nothing else.
+ */
+bool
+UtS9sRpcClient::testRestoreBackupPlainForce()
+{
+    const char *argv[] = { "/bin/s9s", "backup", "--restore",
+                           "--cluster-id=1", "--backup-id=5", "--force",
+                           nullptr };
+    int         argc   = sizeof(argv) / sizeof(char *) - 1;
+
+    S9sOptions::uninit();
+    S9S_VERIFY(S9sOptions::instance()->readOptions(&argc, (char **)argv));
+
+    S9sRpcClientTester client;
+    S9S_VERIFY(client.restoreBackup());
+
+    S9sVariantMap payload = client.lastPayload();
+    S9sVariantMap jobData =
+        payload.valueByPath("/job/job_spec/job_data").toVariantMap();
+    S9sVariantMap expected;
+
+    expected["backupid"]                      = 5;
+    expected["bootstrap"]                     = true;
+    expected["backup_datadir_before_restore"] = false;
+    expected["force"]                         = true;
+    // The key file every job carries, from the config or $HOME.
+    expected["ssh_keyfile"] = S9sOptions::instance()->osKeyFile();
+
+    S9S_COMPARE(
+            payload.valueByPath("/job/job_spec/command").toString(),
+            "restore_backup");
+    S9S_COMPARE(jobData.toString(), expected.toString());
+    S9S_COMPARE((int) jobData.size(), (int) expected.size());
+
+    S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * The options selecting what an Elasticsearch or OpenSearch restore brings
+ * back each set one job_data field, and only when given.
+ */
+bool
+UtS9sRpcClient::testRestoreBackupElastic()
+{
+    const char *argv1[] = {
+        "/bin/s9s", "backup", "--restore", "--cluster-id=1", "--backup-id=5",
+        "--elastic-restore-indices=logs-*, metrics",
+        "--elastic-restore-rename-pattern=(.+)",
+        "--elastic-restore-rename-replacement=restored_$1",
+        "--elastic-restore-cluster-state",
+        "--elastic-restore-feature-states=security,kibana",
+        nullptr };
+    int argc1 = sizeof(argv1) / sizeof(char *) - 1;
+
+    S9sOptions::uninit();
+    S9S_VERIFY(S9sOptions::instance()->readOptions(&argc1, (char **)argv1));
+
+    {
+        S9sRpcClientTester client;
+        S9S_VERIFY(client.restoreBackup());
+
+        S9sVariantMap  payload  = client.lastPayload();
+        S9sVariantList indices  =
+            payload.valueByPath(JOB_DATA "elastic_restore_indices")
+                .toVariantList();
+        S9sVariantList features =
+            payload.valueByPath(JOB_DATA "elastic_restore_feature_states")
+                .toVariantList();
+
+        S9S_VERIFY(payload.valueByPath(JOB_DATA "elastic_restore_indices")
+                .isVariantList());
+        S9S_COMPARE(indices.size(), 2);
+        S9S_COMPARE(indices[0].toString(), "logs-*");
+        S9S_COMPARE(indices[1].toString(), "metrics");
+        S9S_COMPARE(
+                payload.valueByPath(JOB_DATA "elastic_restore_rename_pattern")
+                    .toString(),
+                "(.+)");
+        S9S_COMPARE(
+                payload.valueByPath(
+                    JOB_DATA "elastic_restore_rename_replacement").toString(),
+                "restored_$1");
+        S9S_VERIFY(payload.valueByPath(JOB_DATA "elastic_restore_cluster_state")
+                .isBoolean());
+        S9S_VERIFY(payload.valueByPath(JOB_DATA "elastic_restore_cluster_state")
+                .toBoolean());
+        S9S_VERIFY(payload.valueByPath(JOB_DATA "elastic_restore_feature_states")
+                .isVariantList());
+        S9S_COMPARE(features.size(), 2);
+        S9S_COMPARE(features[0].toString(), "security");
+        S9S_COMPARE(features[1].toString(), "kibana");
+        S9S_VERIFY(!payload.valueByPath(JOB_DATA "elastic_restore_full_cluster")
+                .toBoolean());
+        S9S_VERIFY(payload.valueByPath(JOB_DATA "elastic_restore_full_cluster")
+                .isInvalid());
+    }
+
+    const char *argv2[] = {
+        "/bin/s9s", "backup", "--restore", "--cluster-id=1", "--backup-id=5",
+        "--elastic-restore-full-cluster",
+        nullptr };
+    int argc2 = sizeof(argv2) / sizeof(char *) - 1;
+
+    S9sOptions::uninit();
+    S9S_VERIFY(S9sOptions::instance()->readOptions(&argc2, (char **)argv2));
+
+    {
+        S9sRpcClientTester client;
+        S9S_VERIFY(client.restoreBackup());
+
+        S9sVariantMap payload = client.lastPayload();
+        S9sVariantMap jobData =
+            payload.valueByPath("/job/job_spec/job_data").toVariantMap();
+
+        S9S_VERIFY(jobData.at("elastic_restore_full_cluster").isBoolean());
+        S9S_VERIFY(jobData.at("elastic_restore_full_cluster").toBoolean());
+        S9S_VERIFY(!jobData.contains("elastic_restore_cluster_state"));
+        S9S_VERIFY(!jobData.contains("elastic_restore_indices"));
+        S9S_VERIFY(!jobData.contains("elastic_restore_rename_pattern"));
+        S9S_VERIFY(!jobData.contains("elastic_restore_rename_replacement"));
+        S9S_VERIFY(!jobData.contains("elastic_restore_feature_states"));
+    }
+
+    S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * Restoring the cluster state or the full cluster replaces or deletes data on
+ * the target cluster, and the controller refuses either unless the job's force
+ * flag is set; typing the option is the consent, so it sets the flag. Every
+ * other restore keeps its job_data unchanged: no "force" member unless --force
+ * was given. A rename restore needs --force while the cluster has a closed
+ * index, and --force reaches its job_data; with the cluster state the force
+ * that option sets covers the rename too.
+ */
+bool
+UtS9sRpcClient::testRestoreBackupElasticForce()
+{
+    // The options after "s9s backup --restore --cluster-id=1 --backup-id=5"
+    // and what the job_data must say about "force".
+    struct Case
+    {
+        const char *options[4];
+        const char *force;
+    };
+
+    const Case cases[] = {
+        { { "--elastic-restore-cluster-state" }, "true" },
+        { { "--elastic-restore-full-cluster" }, "true" },
+        { { "--elastic-restore-full-cluster",
+            "--elastic-restore-cluster-state" }, "true" },
+        { { nullptr }, "absent" },
+        { { "--elastic-restore-indices=logs-*" }, "absent" },
+        { { "--elastic-restore-indices=logs-*",
+            "--elastic-restore-rename-pattern=(.+)",
+            "--elastic-restore-rename-replacement=r_$1" }, "absent" },
+        { { "--elastic-restore-rename-pattern=(.+)",
+            "--elastic-restore-rename-replacement=r_$1" }, "absent" },
+        // The --force option keeps working on a restore as it always did.
+        { { "--force" }, "true" },
+        // The force the cluster state sets also lets the rename replace a
+        // closed index: no --force is needed for that.
+        { { "--elastic-restore-cluster-state",
+            "--elastic-restore-rename-pattern=(.+)",
+            "--elastic-restore-rename-replacement=r_$1" }, "true" },
+        // Without the cluster state a rename restore takes --force from the
+        // user, nothing sets it.
+        { { "--elastic-restore-rename-pattern=(.+)",
+            "--elastic-restore-rename-replacement=r_$1", "--force" }, "true" },
+        { { "--elastic-restore-indices=logs-*",
+            "--elastic-restore-rename-pattern=(.+)",
+            "--elastic-restore-rename-replacement=r_$1", "--force" }, "true" },
+    };
+
+    for (const Case &testCase : cases)
+    {
+        const char *argv[] = {
+            "/bin/s9s", "backup", "--restore", "--cluster-id=1",
+            "--backup-id=5", nullptr, nullptr, nullptr, nullptr, nullptr };
+        int         argc = 5;
+        S9sString   name = "restore";
+
+        for (const char *option : testCase.options)
+        {
+            if (option == nullptr)
+                continue;
+
+            argv[argc++] = option;
+            name += S9sString(" ") + option;
+        }
+
+        S9sOptions::uninit();
+        S9S_VERIFY(S9sOptions::instance()->readOptions(&argc, (char **)argv));
+
+        S9sRpcClientTester client;
+        S9S_VERIFY(client.restoreBackup());
+
+        S9sVariantMap payload = client.lastPayload();
+        S9sVariantMap jobData =
+            payload.valueByPath("/job/job_spec/job_data").toVariantMap();
+        S9sString     force   = "absent";
+
+        if (jobData.contains("force"))
+        {
+            force = jobData.at("force").isBoolean() ?
+                jobData.at("force").toString() : "not a boolean";
+        }
+
+        S9S_COMPARE(name + ": force " + force,
+                name + ": force " + testCase.force);
+    }
+
+    S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * The minutes a full cluster restore waits go to the controller as a JSON
+ * integer, which it requires; without the option no member is sent and the
+ * controller keeps its default.
+ */
+bool
+UtS9sRpcClient::testRestoreBackupElasticTimeout()
+{
+    const auto restoreJobData = [](const char *timeout) -> S9sVariantMap
+    {
+        const char *argv[] = {
+            "/bin/s9s", "backup", "--restore", "--cluster-id=1",
+            "--backup-id=5", "--elastic-restore-full-cluster", timeout,
+            nullptr };
+        int argc = timeout == nullptr ? 6 : 7;
+
+        S9sOptions::uninit();
+        if (!S9sOptions::instance()->readOptions(&argc, (char **)argv))
+            return S9sVariantMap();
+
+        S9sRpcClientTester client;
+        if (!client.restoreBackup())
+            return S9sVariantMap();
+
+        return client.lastPayload()
+            .valueByPath("/job/job_spec/job_data").toVariantMap();
+    };
+
+    S9sVariantMap without = restoreJobData(nullptr);
+    S9sVariantMap with    =
+        restoreJobData("--elastic-restore-timeout-minutes=90");
+
+    S9S_VERIFY(without.contains("elastic_restore_full_cluster"));
+    S9S_VERIFY(!without.contains("elastic_restore_timeout_minutes"));
+
+    S9S_VERIFY(with.contains("elastic_restore_timeout_minutes"));
+    S9S_VERIFY(with.at("elastic_restore_timeout_minutes").isInt());
+    S9S_COMPARE(with.at("elastic_restore_timeout_minutes").toInt(), 90);
+
+    // Decimal, as the client checked it: a leading zero is not octal.
+    S9S_COMPARE(
+            restoreJobData("--elastic-restore-timeout-minutes=010")
+                .at("elastic_restore_timeout_minutes").toInt(),
+            10);
+
+    // The option adds that one member and changes nothing else.
+    with.erase("elastic_restore_timeout_minutes");
+    S9S_COMPARE(with.toString(), without.toString());
 
     S9sOptions::uninit();
     return true;

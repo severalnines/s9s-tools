@@ -152,6 +152,13 @@ enum S9sOptionType
     OptionNoPrivileges,
     OptionPitrStopTime,
     OptionClusterDecryptionKey,
+    OptionElasticRestoreIndices,
+    OptionElasticRestoreRenamePattern,
+    OptionElasticRestoreRenameReplacement,
+    OptionElasticRestoreClusterState,
+    OptionElasticRestoreFeatureStates,
+    OptionElasticRestoreFullCluster,
+    OptionElasticRestoreTimeoutMinutes,
     OptionKeepTempDir,
     OptionTempDirPath,
     OptionSnapshotRepo,
@@ -4369,6 +4376,45 @@ S9sOptions::pitrStopTime() const
     if (m_options.contains("pitr_stop_time"))
     {
         retval = m_options.at("pitr_stop_time").toString();
+    }
+
+    return retval;
+}
+
+/**
+ * The options selecting what an Elasticsearch or OpenSearch restore brings
+ * back, stored under the names of the job_data fields they set.
+ */
+static const char *const elasticRestoreKeys[] = {
+    "elastic_restore_indices", "elastic_restore_rename_pattern",
+    "elastic_restore_rename_replacement", "elastic_restore_cluster_state",
+    "elastic_restore_feature_states", "elastic_restore_full_cluster",
+    "elastic_restore_timeout_minutes" };
+
+/**
+ * \returns The job_data fields set by the --elastic-restore-* options, only
+ *   those of the options that were given.
+ */
+S9sVariantMap
+S9sOptions::elasticRestoreOptions() const
+{
+    S9sVariantMap retval;
+
+    for (const char *key : elasticRestoreKeys)
+    {
+        if (m_options.contains(key))
+            retval[key] = m_options.at(key);
+    }
+
+    /*
+     * The controller takes the minutes as a JSON integer, not as text. Read
+     * as decimal, the way checkOptionsBackup() checked them: S9sString::toInt()
+     * would read a leading zero as octal.
+     */
+    if (retval.contains("elastic_restore_timeout_minutes"))
+    {
+        retval["elastic_restore_timeout_minutes"] = atoi(
+                retval.at("elastic_restore_timeout_minutes").toString().c_str());
     }
 
     return retval;
@@ -8738,6 +8784,9 @@ S9sOptions::printHelpBackup()
 "  --restore                      Restore an existing backup.\n"
 "  --force                        Overwrite conflicting files left behind by a\n"
 "                                  previous restore (with --restore-controller).\n"
+"                                  With --restore it is copied into the job data;\n"
+"                                  an Elasticsearch rename needs it while the\n"
+"                                  cluster has a closed index.\n"
 "  --save-cluster-info            Saves the information about one cluster.\n"
 "  --save-controller              Saves the entire controller into a file.\n"
 "  --verify                       Verify an existing backup on a test server.\n"
@@ -8787,6 +8836,49 @@ S9sOptions::printHelpBackup()
 "  --parallellism=N           Number of threads used while creating backup.\n"
 "  --pitr-compatible          Create backup compatible with PITR.\n"
 "  --pitr-stop-time           Do point in time recovery with specified time.\n"
+"  --elastic-restore-indices=LIST\n"
+"                             Comma separated indices to restore\n"
+"                             (Elasticsearch and OpenSearch).\n"
+"  --elastic-restore-rename-pattern=REGEX\n"
+"                             Rename the restored indices matching REGEX, a\n"
+"                             Java regular expression (Elasticsearch and\n"
+"                             OpenSearch). Needs\n"
+"                             --elastic-restore-rename-replacement; must not\n"
+"                             be empty. A new name already taken by an open\n"
+"                             index, an alias or a data stream makes the\n"
+"                             restore fail before anything is restored. While\n"
+"                             the cluster has a closed index a rename needs\n"
+"                             --force, because a renamed index that lands on a\n"
+"                             closed index replaces it;\n"
+"                             --elastic-restore-cluster-state sets that force\n"
+"                             itself.\n"
+"  --elastic-restore-rename-replacement=STRING\n"
+"                             The new name of the indices the rename pattern\n"
+"                             matches (Elasticsearch and OpenSearch). Needs\n"
+"                             --elastic-restore-rename-pattern.\n"
+"  --elastic-restore-cluster-state\n"
+"                             Restore the cluster state too (Elasticsearch\n"
+"                             only). Sets the job's force option itself, because\n"
+"                             it replaces the persistent settings, index\n"
+"                             templates, ingest pipelines and ILM policies of\n"
+"                             the target cluster. With a rename, that force also\n"
+"                             lets a renamed index replace a closed index.\n"
+"  --elastic-restore-feature-states=LIST\n"
+"                             Comma separated feature states to restore with\n"
+"                             the cluster state (Elasticsearch only). Needs\n"
+"                             --elastic-restore-cluster-state.\n"
+"  --elastic-restore-full-cluster\n"
+"                             Delete every index and data stream of the\n"
+"                             cluster, then restore; stop the clients first\n"
+"                             (Elasticsearch only). Not with the indices,\n"
+"                             rename or feature states options. Sets the job's\n"
+"                             force option itself, because it deletes every\n"
+"                             index and data stream of the target cluster.\n"
+"  --elastic-restore-timeout-minutes=N\n"
+"                             Minutes the full cluster restore waits for the\n"
+"                             restore to complete, 1 to 43200, default 1440\n"
+"                             (Elasticsearch only). Needs\n"
+"                             --elastic-restore-full-cluster.\n"
 "  --safety-copies=N          How many copies kept even when they are old.\n"
 "  --subdirectory=PATTERN     The subdirectory that holds the new backup.\n"
 "  --snapshot-repository=NAME The name of the snapshot repository to be used (only elasticsearch cluster).\n"
@@ -10462,6 +10554,13 @@ S9sOptions::readOptionsBackup(
         { "no-install",       no_argument,       0, OptionNoInstall       },
         { "no-terminate",     no_argument,       0, OptionNoTerminate     },
         { "pitr-stop-time",   required_argument, 0, OptionPitrStopTime    },
+        { "elastic-restore-indices", required_argument, 0, OptionElasticRestoreIndices },
+        { "elastic-restore-rename-pattern", required_argument, 0, OptionElasticRestoreRenamePattern },
+        { "elastic-restore-rename-replacement", required_argument, 0, OptionElasticRestoreRenameReplacement },
+        { "elastic-restore-cluster-state", no_argument, 0, OptionElasticRestoreClusterState },
+        { "elastic-restore-feature-states", required_argument, 0, OptionElasticRestoreFeatureStates },
+        { "elastic-restore-full-cluster", no_argument, 0, OptionElasticRestoreFullCluster },
+        { "elastic-restore-timeout-minutes", required_argument, 0, OptionElasticRestoreTimeoutMinutes },
         { "cluster-decryption-key", required_argument, 0, OptionClusterDecryptionKey},
         { "db-admin-passwd",  required_argument, 0, OptionDbAdminPassword },
         { "db-admin",         required_argument, 0, OptionDbAdmin         },
@@ -11049,6 +11148,44 @@ S9sOptions::readOptionsBackup(
             case OptionPitrStopTime:
                 // --pitr-stop-time="2020-07-14T14:27:04"
                 m_options["pitr_stop_time"] = optarg;
+                break;
+
+            case OptionElasticRestoreIndices:
+                // --elastic-restore-indices="logs-*,metrics"
+                // Index names hold no comma or space, both separate them.
+                m_options["elastic_restore_indices"] =
+                    S9sString(optarg).split(", ");
+                break;
+
+            case OptionElasticRestoreRenamePattern:
+                // --elastic-restore-rename-pattern="(.+)"
+                m_options["elastic_restore_rename_pattern"] = optarg;
+                break;
+
+            case OptionElasticRestoreRenameReplacement:
+                // --elastic-restore-rename-replacement="restored_$1"
+                m_options["elastic_restore_rename_replacement"] = optarg;
+                break;
+
+            case OptionElasticRestoreClusterState:
+                // --elastic-restore-cluster-state
+                m_options["elastic_restore_cluster_state"] = true;
+                break;
+
+            case OptionElasticRestoreFeatureStates:
+                // --elastic-restore-feature-states="security,kibana"
+                m_options["elastic_restore_feature_states"] =
+                    S9sString(optarg).split(", ");
+                break;
+
+            case OptionElasticRestoreFullCluster:
+                // --elastic-restore-full-cluster
+                m_options["elastic_restore_full_cluster"] = true;
+                break;
+
+            case OptionElasticRestoreTimeoutMinutes:
+                // --elastic-restore-timeout-minutes=1440
+                m_options["elastic_restore_timeout_minutes"] = optarg;
                 break;
 
             case OptionClusterDecryptionKey:
@@ -13518,6 +13655,99 @@ S9sOptions::checkOptionsBackup()
         m_errorMessage = "One of the main options is mandatory.";
         m_exitStatus = BadOptions;
         return false;
+    }
+
+    /*
+     * The combinations of the --elastic-restore-* options the controller
+     * refuses, refused here before any request is sent.
+     */
+    if (!elasticRestoreOptions().empty())
+    {
+        S9sString error;
+        bool hasPattern     =
+            m_options.contains("elastic_restore_rename_pattern");
+        bool hasReplacement =
+            m_options.contains("elastic_restore_rename_replacement");
+        bool hasIndices     = m_options.contains("elastic_restore_indices");
+        bool hasFeatures    =
+            m_options.contains("elastic_restore_feature_states");
+
+        if (!isRestoreRequested())
+        {
+            error =
+                "The --elastic-restore-* options can only be used with "
+                "--restore.";
+        } else if (hasPattern != hasReplacement)
+        {
+            error =
+                "The --elastic-restore-rename-pattern and "
+                "--elastic-restore-rename-replacement options must be given "
+                "together.";
+        } else if (hasPattern &&
+                m_options.at("elastic_restore_rename_pattern")
+                    .toString().empty())
+        {
+            error =
+                "The --elastic-restore-rename-pattern option is empty: it "
+                "matches between every two characters and renames every "
+                "item. Leave out both rename options to restore the "
+                "original names.";
+        } else if (hasFeatures && !getBool("elastic_restore_cluster_state"))
+        {
+            error =
+                "The --elastic-restore-feature-states option needs "
+                "--elastic-restore-cluster-state.";
+        } else if (getBool("elastic_restore_full_cluster") &&
+                (hasIndices || hasPattern || hasReplacement || hasFeatures))
+        {
+            error =
+                "The --elastic-restore-full-cluster option restores every "
+                "index, it can not be used with --elastic-restore-indices, "
+                "--elastic-restore-rename-pattern, "
+                "--elastic-restore-rename-replacement or "
+                "--elastic-restore-feature-states.";
+        } else if (hasIndices &&
+                m_options.at("elastic_restore_indices").toVariantList().empty())
+        {
+            error =
+                "The --elastic-restore-indices option needs a comma separated "
+                "list of names.";
+        } else if (hasFeatures &&
+                m_options.at("elastic_restore_feature_states")
+                    .toVariantList().empty())
+        {
+            error =
+                "The --elastic-restore-feature-states option needs a comma "
+                "separated list of names.";
+        } else if (m_options.contains("elastic_restore_timeout_minutes"))
+        {
+            S9sString text =
+                m_options.at("elastic_restore_timeout_minutes").toString();
+            char     *end  = nullptr;
+            longlong  value = strtoll(text.c_str(), &end, 10);
+
+            if (!getBool("elastic_restore_full_cluster"))
+                error =
+                    "The --elastic-restore-timeout-minutes option needs "
+                    "--elastic-restore-full-cluster.";
+            else if (text.empty() ||
+                    isspace(static_cast<unsigned char>(text[0])) ||
+                    *end != '\0')
+                error =
+                    "The --elastic-restore-timeout-minutes option needs a "
+                    "whole number of minutes.";
+            else if (value < 1 || value > 43200)
+                error =
+                    "The --elastic-restore-timeout-minutes option must be "
+                    "between 1 and 43200.";
+        }
+
+        if (!error.empty())
+        {
+            m_errorMessage = error;
+            m_exitStatus = BadOptions;
+            return false;
+        }
     }
 
     /*
