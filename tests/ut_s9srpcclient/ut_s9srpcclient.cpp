@@ -59,6 +59,9 @@ S9sRpcClientTester::doExecuteRequest(
     m_requests << payload;
     m_lastPayload = payload;
 
+    if (m_onRequest)
+        m_onRequest(uri);
+
     if (m_failures.contains(operation))
     {
         setError(m_failures.at(operation).toString());
@@ -107,6 +110,17 @@ S9sRpcClientTester::setCannedFailure(
         const S9sString &operation, const S9sString &errorString)
 {
     m_failures[operation] = errorString;
+}
+
+/**
+ * Calls \a hook with the URI of every request from now on, after the request
+ * is recorded, e.g. to set what a real reply would carry in its headers.
+ */
+void
+S9sRpcClientTester::setOnRequest(
+        std::function<void(const S9sString &uri)> hook)
+{
+    m_onRequest = std::move(hook);
 }
 
 int
@@ -6516,7 +6530,11 @@ UtS9sRpcClient::testRestoreBackupElasticControllerVersion()
                 S9sString(entry.header) + ": " +
                     (client.restoreBackup() ? "sent" : "refused"),
                 S9sString(entry.header) + ": refused");
-        S9S_COMPARE(client.uri(0), "");
+
+        // A known version is decided without a request; an unknown one is
+        // asked for once, and nothing else is sent.
+        S9S_COMPARE(client.uri(0), *entry.header ? "" : "/v2/auth");
+        S9S_COMPARE(client.uri(1), "");
         S9S_COMPARE(S9sOptions::instance()->exitStatus(),
                 S9sOptions::BadOptions);
         S9S_COMPARE(client.errorString(),
@@ -6547,6 +6565,60 @@ UtS9sRpcClient::testRestoreBackupElasticControllerVersion()
                 .toInt(), 45);
         S9S_COMPARE(S9sOptions::instance()->exitStatus(),
                 S9sOptions::ExitOk);
+    }
+
+    /*
+     * When the client could not log in before the command, no reply has been
+     * read and the version is not known yet: it is asked for with one request
+     * and the decision is made on its answer.
+     */
+    const struct { const char *answer; bool sent; const char *message; }
+    detected[] = {
+        { "cmon/2.5.2.1",     true,  "" },
+        { "cmon/2.5.1.12345", false, "this controller is 2.5.1.12345." },
+        { "",                 false, "this controller's version is not known." },
+    };
+
+    for (const auto &entry : detected)
+    {
+        int argc = sizeof(elastic) / sizeof(char *) - 1;
+
+        S9sOptions::uninit();
+        S9S_VERIFY(S9sOptions::instance()->readOptions(&argc, (char **)elastic));
+
+        S9sRpcClientTester client;
+        S9sString          answer = entry.answer;
+
+        setControllerVersion(client, "");
+        client.setOnRequest(
+                [&client, answer](const S9sString &uri)
+                {
+                    if (uri == "/v2/auth")
+                        setControllerVersion(client, answer);
+                });
+
+        S9S_COMPARE(
+                answer + ": " +
+                    (client.restoreBackup() ? "sent" : "refused"),
+                answer + ": " + (entry.sent ? "sent" : "refused"));
+        S9S_COMPARE(client.uri(0), "/v2/auth");
+
+        if (entry.sent)
+        {
+            S9S_COMPARE(client.uri(1), "/v2/jobs/");
+            S9S_COMPARE(client.uri(2), "");
+            S9S_COMPARE(client.lastPayload()
+                    .valueByPath(JOB_DATA "elastic_restore_timeout_minutes")
+                    .toInt(), 45);
+            S9S_COMPARE(S9sOptions::instance()->exitStatus(),
+                    S9sOptions::ExitOk);
+        } else {
+            S9S_COMPARE(client.uri(1), "");
+            S9S_COMPARE(S9sOptions::instance()->exitStatus(),
+                    S9sOptions::BadOptions);
+            S9S_COMPARE(client.errorString(),
+                    needs + entry.message + " Nothing was sent.");
+        }
     }
 
     // One option is named alone.

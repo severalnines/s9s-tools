@@ -21,6 +21,8 @@
 
 #include <s9srpcclient.h>
 
+#include <functional>
+
 class UtS9sRpcClient : public S9sUnitTest
 {
     public:
@@ -186,6 +188,8 @@ class S9sRpcClientTester : public S9sRpcClient
         int           nRequests(const S9sString &operation) const;
         S9sVariantMap request(const S9sString &operation) const;
 
+        void setOnRequest(std::function<void(const S9sString &uri)> hook);
+
     protected:
        virtual bool 
             doExecuteRequest(
@@ -201,5 +205,6 @@ class S9sRpcClientTester : public S9sRpcClient
         S9sVariantList    m_requests;
         S9sVariantMap     m_replies;
         S9sVariantMap     m_failures;
+        std::function<void(const S9sString &uri)> m_onRequest;
 };
 

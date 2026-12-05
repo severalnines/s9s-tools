@@ -10490,9 +10490,14 @@ S9sRpcClient::restoreBackup()
      * A controller before 2.5.2 reads only the backup of a restore job and
      * ignores these options, so it would restore the whole snapshot instead
      * of what was asked for. They go only to a controller known to read them.
+     * The version comes from the reply to the login; when the client could
+     * not log in first, it is asked for once here.
      */
     if (!elasticRestore.empty())
     {
+        if (serverVersion().empty())
+            detectVersion();
+
         const S9sString controllerVersion = serverVersion();
 
         if (!isControllerVersionAtLeast(controllerVersion, 2, 5, 2))
