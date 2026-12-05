@@ -4391,6 +4391,49 @@ static const char *const elasticRestoreKeys[] = {
     "elastic_restore_feature_states", "elastic_restore_full_cluster",
     "elastic_restore_timeout_minutes" };
 
+enum ElasticRestoreMinutes { MinutesOk, MinutesNotWhole, MinutesOutOfRange };
+
+/**
+ * Reads the text of --elastic-restore-timeout-minutes as the controller takes
+ * the value: decimal digits only (a leading zero is not octal), from 1 to
+ * 43200. The digits are read one at a time and the reading stops above the
+ * range, so no text, however long, overflows a number.
+ */
+static ElasticRestoreMinutes
+readElasticRestoreMinutes(
+        const S9sString &text,
+        int             &minutes)
+{
+    bool   negative = !text.empty() && text[0] == '-';
+    size_t first    = negative ? 1 : 0;
+    int    value    = 0;
+
+    if (text.size() == first)
+        return MinutesNotWhole;
+
+    for (size_t idx = first; idx < text.size(); ++idx)
+    {
+        if (!isdigit(static_cast<unsigned char>(text[idx])))
+            return MinutesNotWhole;
+    }
+
+    if (negative)
+        return MinutesOutOfRange;
+
+    for (size_t idx = first; idx < text.size(); ++idx)
+    {
+        value = value * 10 + (text[idx] - '0');
+        if (value > 43200)
+            return MinutesOutOfRange;
+    }
+
+    if (value < 1)
+        return MinutesOutOfRange;
+
+    minutes = value;
+    return MinutesOk;
+}
+
 /**
  * \returns The job_data fields set by the --elastic-restore-* options, only
  *   those of the options that were given.
@@ -4407,14 +4450,20 @@ S9sOptions::elasticRestoreOptions() const
     }
 
     /*
-     * The controller takes the minutes as a JSON integer, not as text. Read
-     * as decimal, the way checkOptionsBackup() checked them: S9sString::toInt()
-     * would read a leading zero as octal.
+     * The controller takes the minutes as a JSON integer, not as text. Only a
+     * value checkOptionsBackup() accepts is converted; refused text stays
+     * text.
      */
     if (retval.contains("elastic_restore_timeout_minutes"))
     {
-        retval["elastic_restore_timeout_minutes"] = atoi(
-                retval.at("elastic_restore_timeout_minutes").toString().c_str());
+        int minutes = 0;
+
+        if (readElasticRestoreMinutes(
+                    retval.at("elastic_restore_timeout_minutes").toString(),
+                    minutes) == MinutesOk)
+        {
+            retval["elastic_restore_timeout_minutes"] = minutes;
+        }
     }
 
     return retval;
@@ -13661,7 +13710,12 @@ S9sOptions::checkOptionsBackup()
      * The combinations of the --elastic-restore-* options the controller
      * refuses, refused here before any request is sent.
      */
-    if (!elasticRestoreOptions().empty())
+    bool hasElasticRestore = false;
+
+    for (const char *key : elasticRestoreKeys)
+        hasElasticRestore = hasElasticRestore || m_options.contains(key);
+
+    if (hasElasticRestore)
     {
         S9sString error;
         bool hasPattern     =
@@ -13721,22 +13775,20 @@ S9sOptions::checkOptionsBackup()
                 "separated list of names.";
         } else if (m_options.contains("elastic_restore_timeout_minutes"))
         {
-            S9sString text =
-                m_options.at("elastic_restore_timeout_minutes").toString();
-            char     *end  = nullptr;
-            longlong  value = strtoll(text.c_str(), &end, 10);
+            int                   minutes = 0;
+            ElasticRestoreMinutes read    = readElasticRestoreMinutes(
+                    m_options.at("elastic_restore_timeout_minutes").toString(),
+                    minutes);
 
             if (!getBool("elastic_restore_full_cluster"))
                 error =
                     "The --elastic-restore-timeout-minutes option needs "
                     "--elastic-restore-full-cluster.";
-            else if (text.empty() ||
-                    isspace(static_cast<unsigned char>(text[0])) ||
-                    *end != '\0')
+            else if (read == MinutesNotWhole)
                 error =
                     "The --elastic-restore-timeout-minutes option needs a "
                     "whole number of minutes.";
-            else if (value < 1 || value > 43200)
+            else if (read == MinutesOutOfRange)
                 error =
                     "The --elastic-restore-timeout-minutes option must be "
                     "between 1 and 43200.";

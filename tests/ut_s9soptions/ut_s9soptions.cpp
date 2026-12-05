@@ -3097,9 +3097,11 @@ UtS9sOptions::testElasticRestoreTimeoutMinutes()
             "--elastic-restore-timeout-minutes=60m" }, notWhole },
         { { "--elastic-restore-full-cluster",
             "--elastic-restore-timeout-minutes=" }, notWhole },
-        // strtoll() skips leading white space; the check does not.
+        // Digits only: no leading white space and no sign.
         { { "--elastic-restore-full-cluster",
             "--elastic-restore-timeout-minutes= 5" }, notWhole },
+        { { "--elastic-restore-full-cluster",
+            "--elastic-restore-timeout-minutes=+5" }, notWhole },
         { { "--elastic-restore-full-cluster",
             "--elastic-restore-timeout-minutes=0" }, outOfRange },
         { { "--elastic-restore-full-cluster",
@@ -3116,6 +3118,28 @@ UtS9sOptions::testElasticRestoreTimeoutMinutes()
         S9S_VERIFY(!readWith(entry.extra));
         S9S_COMPARE(options->errorString(), entry.error);
         S9S_COMPARE(options->exitStatus(), S9sOptions::BadOptions);
+    }
+
+    /*
+     * Only a value the check accepts is converted to a number: text it
+     * refuses, an oversized value above all, stays text in the accessor.
+     */
+    for (const char *text : { "99999999999999999999", "-5", "", "abc" })
+    {
+        S9sString     option =
+            S9sString("--elastic-restore-timeout-minutes=") + text;
+        S9sVariantMap restoreOptions;
+
+        S9S_VERIFY(!readWith({
+                "--elastic-restore-full-cluster", option.c_str() }));
+
+        restoreOptions = options->elasticRestoreOptions();
+        S9S_VERIFY(restoreOptions.contains("elastic_restore_timeout_minutes"));
+        S9S_VERIFY(
+                !restoreOptions.at("elastic_restore_timeout_minutes").isInt());
+        S9S_COMPARE(
+                restoreOptions.at("elastic_restore_timeout_minutes").toString(),
+                text);
     }
 
     S9sOptions::uninit();
