@@ -312,6 +312,7 @@ UtS9sRpcClient::runTest(
     PERFORM_TEST(testRestoreBackupElastic, retval);
     PERFORM_TEST(testRestoreBackupElasticForce, retval);
     PERFORM_TEST(testRestoreBackupElasticTimeout, retval);
+    PERFORM_TEST(testRestoreBackupElasticControllerVersion, retval);
 
     return retval;
 }
@@ -6184,6 +6185,7 @@ UtS9sRpcClient::testRestoreBackupElastic()
 
     {
         S9sRpcClientTester client;
+        setControllerVersion(client, "cmon/2.5.2.1");
         S9S_VERIFY(client.restoreBackup());
 
         S9sVariantMap  payload  = client.lastPayload();
@@ -6233,6 +6235,7 @@ UtS9sRpcClient::testRestoreBackupElastic()
 
     {
         S9sRpcClientTester client;
+        setControllerVersion(client, "cmon/2.5.2.1");
         S9S_VERIFY(client.restoreBackup());
 
         S9sVariantMap payload = client.lastPayload();
@@ -6320,6 +6323,7 @@ UtS9sRpcClient::testRestoreBackupElasticForce()
         S9S_VERIFY(S9sOptions::instance()->readOptions(&argc, (char **)argv));
 
         S9sRpcClientTester client;
+        setControllerVersion(client, "cmon/2.5.2.1");
         S9S_VERIFY(client.restoreBackup());
 
         S9sVariantMap payload = client.lastPayload();
@@ -6360,6 +6364,7 @@ UtS9sRpcClient::testRestoreBackupElasticForce()
         S9S_VERIFY(S9sOptions::instance()->getBool(entry.key));
 
         S9sRpcClientTester client;
+        setControllerVersion(client, "cmon/2.5.2.1");
         S9S_VERIFY(client.restoreBackup());
 
         S9sVariantMap jobData = client.lastPayload()
@@ -6395,6 +6400,7 @@ UtS9sRpcClient::testRestoreBackupElasticTimeout()
             return S9sVariantMap();
 
         S9sRpcClientTester client;
+        setControllerVersion(client, "cmon/2.5.2.1");
         if (!client.restoreBackup())
             return S9sVariantMap();
 
@@ -6433,6 +6439,7 @@ UtS9sRpcClient::testRestoreBackupElasticTimeout()
             "--backup-id=5", "--elastic-restore-timeout-minutes=45", nullptr };
         int argc = 6;
         S9sRpcClientTester client;
+        setControllerVersion(client, "cmon/2.5.2.1");
         S9sVariantMap      plain;
 
         S9sOptions::uninit();
@@ -6445,6 +6452,143 @@ UtS9sRpcClient::testRestoreBackupElasticTimeout()
         S9S_COMPARE(plain.at("elastic_restore_timeout_minutes").toInt(), 45);
         S9S_VERIFY(!plain.contains("elastic_restore_full_cluster"));
         S9S_VERIFY(!plain.contains("force"));
+    }
+
+    S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * Sets the controller version the client read from the "Server" header of
+ * the last reply, as cmon sends it: "cmon/<major>.<minor>.<patch>.<build>".
+ */
+void
+UtS9sRpcClient::setControllerVersion(
+        S9sRpcClient    &client,
+        const S9sString &serverHeader)
+{
+    client.m_priv->m_serverHeader = serverHeader;
+}
+
+/**
+ * A controller before 2.5.2 reads only the backup id of a restore job and
+ * ignores the Elasticsearch and OpenSearch restore options, so a subset or
+ * rename restore would silently restore the whole snapshot. The client sends
+ * these options only to a controller of 2.5.2 or later; for an older
+ * controller, or one whose version is not known, it sends nothing. A restore
+ * without them is sent to any controller, as before.
+ */
+bool
+UtS9sRpcClient::testRestoreBackupElasticControllerVersion()
+{
+    const char *elastic[] = {
+        "/bin/s9s", "backup", "--restore", "--cluster-id=1", "--backup-id=5",
+        "--elastic-restore-indices=logs-*",
+        "--elastic-restore-timeout-minutes=45", nullptr };
+    const char *plain[] = {
+        "/bin/s9s", "backup", "--restore", "--cluster-id=1", "--backup-id=5",
+        nullptr };
+    const S9sString needs =
+        "The --elastic-restore-indices, --elastic-restore-timeout-minutes "
+        "options "
+        "need ClusterControl controller 2.5.2 or later; ";
+
+    const struct { const char *header; const char *message; } refused[] = {
+        { "cmon/2.5.1.12345", "this controller is 2.5.1.12345." },
+        { "cmon/2.4.9.1",     "this controller is 2.4.9.1." },
+        { "cmon/1.9.9.1",     "this controller is 1.9.9.1." },
+        { "cmon/2.5",         "this controller is 2.5." },
+        { "cmon/2.5.x.1",     "this controller is 2.5.x.1." },
+        { "",                 "this controller's version is not known." },
+    };
+
+    for (const auto &entry : refused)
+    {
+        int argc = sizeof(elastic) / sizeof(char *) - 1;
+
+        S9sOptions::uninit();
+        S9S_VERIFY(S9sOptions::instance()->readOptions(&argc, (char **)elastic));
+
+        S9sRpcClientTester client;
+        setControllerVersion(client, entry.header);
+
+        S9S_COMPARE(
+                S9sString(entry.header) + ": " +
+                    (client.restoreBackup() ? "sent" : "refused"),
+                S9sString(entry.header) + ": refused");
+        S9S_COMPARE(client.uri(0), "");
+        S9S_COMPARE(S9sOptions::instance()->exitStatus(),
+                S9sOptions::BadOptions);
+        S9S_COMPARE(client.errorString(),
+                needs + entry.message + " Nothing was sent.");
+    }
+
+    const char *accepted[] = {
+        "cmon/2.5.2.1", "cmon/2.5.2.12345", "cmon/2.5.10.1", "cmon/2.6.0.1",
+        "cmon/2.10.0.1", "cmon/3.0.0.1" };
+
+    for (const char *header : accepted)
+    {
+        int argc = sizeof(elastic) / sizeof(char *) - 1;
+
+        S9sOptions::uninit();
+        S9S_VERIFY(S9sOptions::instance()->readOptions(&argc, (char **)elastic));
+
+        S9sRpcClientTester client;
+        setControllerVersion(client, header);
+
+        S9S_COMPARE(
+                S9sString(header) + ": " +
+                    (client.restoreBackup() ? "sent" : "refused"),
+                S9sString(header) + ": sent");
+        S9S_COMPARE(client.uri(0), "/v2/jobs/");
+        S9S_COMPARE(client.lastPayload()
+                .valueByPath(JOB_DATA "elastic_restore_timeout_minutes")
+                .toInt(), 45);
+        S9S_COMPARE(S9sOptions::instance()->exitStatus(),
+                S9sOptions::ExitOk);
+    }
+
+    // One option is named alone.
+    {
+        const char *argv[] = {
+            "/bin/s9s", "backup", "--restore", "--cluster-id=1",
+            "--backup-id=5", "--elastic-restore-full-cluster", "--force",
+            nullptr };
+        int argc = sizeof(argv) / sizeof(char *) - 1;
+
+        S9sOptions::uninit();
+        S9S_VERIFY(S9sOptions::instance()->readOptions(&argc, (char **)argv));
+
+        S9sRpcClientTester client;
+        setControllerVersion(client, "cmon/2.5.1.1");
+
+        S9S_VERIFY(!client.restoreBackup());
+        S9S_COMPARE(client.uri(0), "");
+        S9S_COMPARE(client.errorString(),
+                "The --elastic-restore-full-cluster option needs "
+                "ClusterControl controller 2.5.2 or later; this controller "
+                "is 2.5.1.1. Nothing was sent.");
+    }
+
+    // A restore without the new options goes to an older controller as before.
+    for (const char *header : { "cmon/2.5.1.12345", "" })
+    {
+        int argc = sizeof(plain) / sizeof(char *) - 1;
+
+        S9sOptions::uninit();
+        S9S_VERIFY(S9sOptions::instance()->readOptions(&argc, (char **)plain));
+
+        S9sRpcClientTester client;
+        setControllerVersion(client, header);
+
+        S9S_VERIFY(client.restoreBackup());
+        S9S_COMPARE(client.uri(0), "/v2/jobs/");
+        S9S_COMPARE(
+                client.lastPayload()
+                    .valueByPath(JOB_DATA "backupid").toInt(), 5);
+        S9S_COMPARE(S9sOptions::instance()->exitStatus(),
+                S9sOptions::ExitOk);
     }
 
     S9sOptions::uninit();

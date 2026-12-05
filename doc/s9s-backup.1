@@ -389,6 +389,8 @@ s9s backup \\
 .BI \-\^\-elastic\-restore\-indices= LIST
 The indices to restore, a comma separated list of names or patterns. Applies
 to Elasticsearch and OpenSearch restores.
+Needs ClusterControl controller 2.5.2 or later; with an older controller, or one
+whose version is not known, the command is refused and nothing is sent.
 
 .B EXAMPLE
 .nf
@@ -414,6 +416,8 @@ the restore is refused unless \fB\-\-force\fR is given, because a renamed index
 that lands on a closed index replaces it. With
 \fB\-\-elastic\-restore\-cluster\-state\fR, the \fB\-\-force\fR that option
 needs also lets the rename replace a closed index.
+Needs ClusterControl controller 2.5.2 or later; with an older controller, or one
+whose version is not known, the command is refused and nothing is sent.
 
 .TP
 .BI \-\^\-elastic\-restore\-rename\-replacement= STRING
@@ -424,6 +428,8 @@ Elasticsearch and OpenSearch restores and needs
 A new name already taken by an open index, an alias or a data stream makes the
 restore fail before anything is restored; while the cluster has a closed index
 the restore needs \fB\-\-force\fR.
+Needs ClusterControl controller 2.5.2 or later; with an older controller, or one
+whose version is not known, the command is refused and nothing is sent.
 
 .B EXAMPLE
 .nf
@@ -444,11 +450,15 @@ and ILM policies of the target cluster, so it needs \fB\-\-force\fR; without it
 the command is refused before any job is created. With
 \fB\-\-elastic\-restore\-rename\-pattern\fR that \fB\-\-force\fR also lets a
 renamed index replace a closed index.
+Needs ClusterControl controller 2.5.2 or later; with an older controller, or one
+whose version is not known, the command is refused and nothing is sent.
 
 .TP
 .BI \-\^\-elastic\-restore\-feature\-states= LIST
 The feature states to restore with the cluster state, a comma separated list
 of names. Elasticsearch only; needs \fB\-\-elastic\-restore\-cluster\-state\fR.
+Needs ClusterControl controller 2.5.2 or later; with an older controller, or one
+whose version is not known, the command is refused and nothing is sent.
 
 .TP
 .B \-\^\-elastic\-restore\-full\-cluster
@@ -459,6 +469,8 @@ not be used with \fB\-\-elastic\-restore\-indices\fR, the rename options or
 The option deletes every index and data stream of the target cluster, so it
 needs \fB\-\-force\fR; without it the command is refused before any job is
 created.
+Needs ClusterControl controller 2.5.2 or later; with an older controller, or one
+whose version is not known, the command is refused and nothing is sent.
 
 .B EXAMPLE
 .nf
@@ -481,6 +493,8 @@ restore. A full cluster restore waits this long for the primary shards of the
 snapshot to start. Any other restore waits only when its restore request got
 no answer in time: the restore goes on in the cluster, and the job follows it
 there for at most this many minutes.
+Needs ClusterControl controller 2.5.2 or later; with an older controller, or one
+whose version is not known, the command is refused and nothing is sent.
 
 
 .TP
