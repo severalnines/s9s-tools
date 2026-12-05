@@ -6064,6 +6064,30 @@ UtS9sRpcClient::testStopStartOpenBao()
 }
 
 /**
+ * Adds to \p expected the login members every job carries. They come from the
+ * config files or the environment ($USER, $HOME), so they differ between
+ * machines; the values are taken from the options the client reads them from.
+ */
+static void
+addOsCredentials(
+        S9sVariantMap &expected)
+{
+    S9sOptions *options = S9sOptions::instance();
+
+    if (!options->osUser().empty())
+        expected["ssh_user"] = options->osUser();
+
+    if (!options->osKeyFile().empty())
+        expected["ssh_keyfile"] = options->osKeyFile();
+
+    if (!options->osPassword().empty())
+        expected["ssh_password"] = options->osPassword();
+
+    if (!options->osSudoPassword().empty())
+        expected["sudo_password"] = options->osSudoPassword();
+}
+
+/**
  * The job_data of a plain "s9s backup --restore", pinned whole so that new
  * restore options can not change the request of a restore that does not use
  * them.
@@ -6089,8 +6113,7 @@ UtS9sRpcClient::testRestoreBackupPlain()
     expected["backupid"]                      = 5;
     expected["bootstrap"]                     = true;
     expected["backup_datadir_before_restore"] = false;
-    // The key file every job carries, from the config or $HOME.
-    expected["ssh_keyfile"] = S9sOptions::instance()->osKeyFile();
+    addOsCredentials(expected);
 
     S9S_COMPARE(client.uri(0), "/v2/jobs/");
     S9S_COMPARE(
@@ -6131,8 +6154,7 @@ UtS9sRpcClient::testRestoreBackupPlainForce()
     expected["bootstrap"]                     = true;
     expected["backup_datadir_before_restore"] = false;
     expected["force"]                         = true;
-    // The key file every job carries, from the config or $HOME.
-    expected["ssh_keyfile"] = S9sOptions::instance()->osKeyFile();
+    addOsCredentials(expected);
 
     S9S_COMPARE(
             payload.valueByPath("/job/job_spec/command").toString(),
