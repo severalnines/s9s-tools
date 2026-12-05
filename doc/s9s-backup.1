@@ -474,10 +474,13 @@ s9s backup \\
 
 .TP
 .BI \-\^\-elastic\-restore\-timeout\-minutes= N
-How many minutes the full cluster restore waits for the restore to complete,
-a whole number from 1 to 43200. The controller waits 1440 minutes (one day)
-when the option is not given. Elasticsearch only; needs
-\fB\-\-elastic\-restore\-full\-cluster\fR.
+How many minutes the job waits for the restore to end in the cluster, a whole
+number from 1 to 43200. The controller waits 1440 minutes (one day) when the
+option is not given. Elasticsearch and OpenSearch; it can be given with any
+restore. A full cluster restore waits this long for the primary shards of the
+snapshot to start. Any other restore waits only when its restore request got
+no answer in time: the restore goes on in the cluster, and the job follows it
+there for at most this many minutes.
 
 
 .TP

@@ -6375,9 +6375,9 @@ UtS9sRpcClient::testRestoreBackupElasticForce()
 }
 
 /**
- * The minutes a full cluster restore waits go to the controller as a JSON
- * integer, which it requires; without the option no member is sent and the
- * controller keeps its default.
+ * The minutes a restore waits go to the controller as a JSON integer, which
+ * it requires, with or without the full cluster option; without the option no
+ * member is sent and the controller keeps its default.
  */
 bool
 UtS9sRpcClient::testRestoreBackupElasticTimeout()
@@ -6422,6 +6422,30 @@ UtS9sRpcClient::testRestoreBackupElasticTimeout()
     // The option adds that one member and changes nothing else.
     with.erase("elastic_restore_timeout_minutes");
     S9S_COMPARE(with.toString(), without.toString());
+
+    /*
+     * A restore without the full cluster option sends the minutes too, and
+     * neither the full cluster member nor a force member it did not ask for.
+     */
+    {
+        const char *argv[] = {
+            "/bin/s9s", "backup", "--restore", "--cluster-id=1",
+            "--backup-id=5", "--elastic-restore-timeout-minutes=45", nullptr };
+        int argc = 6;
+        S9sRpcClientTester client;
+        S9sVariantMap      plain;
+
+        S9sOptions::uninit();
+        S9S_VERIFY(S9sOptions::instance()->readOptions(&argc, (char **)argv));
+        S9S_VERIFY(client.restoreBackup());
+
+        plain = client.lastPayload()
+            .valueByPath("/job/job_spec/job_data").toVariantMap();
+        S9S_VERIFY(plain.at("elastic_restore_timeout_minutes").isInt());
+        S9S_COMPARE(plain.at("elastic_restore_timeout_minutes").toInt(), 45);
+        S9S_VERIFY(!plain.contains("elastic_restore_full_cluster"));
+        S9S_VERIFY(!plain.contains("force"));
+    }
 
     S9sOptions::uninit();
     return true;

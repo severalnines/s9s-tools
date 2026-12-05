@@ -3084,8 +3084,9 @@ UtS9sOptions::testElasticRestoreLists()
 }
 
 /**
- * Testing the minutes a full cluster restore waits for the restore to
- * complete: a whole number from 1 to 43200, only with a full cluster restore.
+ * Testing the minutes an Elasticsearch or OpenSearch restore waits for the
+ * restore to end in the cluster: a whole number from 1 to 43200, accepted on
+ * any restore, with or without the full cluster option.
  */
 bool
 UtS9sOptions::testElasticRestoreTimeoutMinutes()
@@ -3117,9 +3118,38 @@ UtS9sOptions::testElasticRestoreTimeoutMinutes()
                 "--elastic-restore-full-cluster", "--force", minutes }));
     }
 
-    const char *needsFullCluster =
-        "The --elastic-restore-timeout-minutes option needs "
-        "--elastic-restore-full-cluster.";
+    /*
+     * Without the full cluster option the value bounds the wait after a
+     * restore request that got no answer in time, so the option is accepted
+     * on its own and next to the other restore options. Alone it needs no
+     * --force: it replaces and deletes nothing.
+     */
+    const std::vector<const char *> withoutFullCluster[] = {
+        { "--elastic-restore-timeout-minutes=60" },
+        { "--elastic-restore-indices=logs-1,logs-2",
+          "--elastic-restore-timeout-minutes=60" },
+        { "--elastic-restore-rename-pattern=(.+)",
+          "--elastic-restore-rename-replacement=restored_$1",
+          "--elastic-restore-timeout-minutes=60" },
+        { "--elastic-restore-cluster-state", "--force",
+          "--elastic-restore-timeout-minutes=60" },
+    };
+
+    for (const auto &extra : withoutFullCluster)
+    {
+        S9sVariantMap restoreOptions;
+
+        S9S_VERIFY(readWith(extra));
+        S9S_COMPARE(options->errorString(), "");
+
+        restoreOptions = options->elasticRestoreOptions();
+        S9S_VERIFY(!restoreOptions.contains("elastic_restore_full_cluster"));
+        S9S_VERIFY(restoreOptions.at("elastic_restore_timeout_minutes").isInt());
+        S9S_COMPARE(
+                restoreOptions.at("elastic_restore_timeout_minutes").toInt(),
+                60);
+    }
+
     const char *notWhole =
         "The --elastic-restore-timeout-minutes option needs a whole number "
         "of minutes.";
@@ -3129,9 +3159,10 @@ UtS9sOptions::testElasticRestoreTimeoutMinutes()
 
     const struct { std::vector<const char *> extra; const char *error; }
     refused[] = {
-        { { "--elastic-restore-timeout-minutes=60" }, needsFullCluster },
-        { { "--elastic-restore-cluster-state",
-            "--elastic-restore-timeout-minutes=60" }, needsFullCluster },
+        // The value is checked the same way without the full cluster option.
+        { { "--elastic-restore-timeout-minutes=abc" }, notWhole },
+        { { "--elastic-restore-timeout-minutes=0" }, outOfRange },
+        { { "--elastic-restore-timeout-minutes=43201" }, outOfRange },
         { { "--elastic-restore-full-cluster",
             "--elastic-restore-timeout-minutes=abc" }, notWhole },
         { { "--elastic-restore-full-cluster",

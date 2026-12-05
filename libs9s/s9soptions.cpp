@@ -8924,10 +8924,13 @@ S9sOptions::printHelpBackup()
 "                             because it deletes every index and data stream of\n"
 "                             the target cluster.\n"
 "  --elastic-restore-timeout-minutes=N\n"
-"                             Minutes the full cluster restore waits for the\n"
-"                             restore to complete, 1 to 43200, default 1440\n"
-"                             (Elasticsearch only). Needs\n"
-"                             --elastic-restore-full-cluster.\n"
+"                             Minutes the job waits for the restore to end in\n"
+"                             the cluster, 1 to 43200, default 1440\n"
+"                             (Elasticsearch and OpenSearch). A full cluster\n"
+"                             restore waits this long for the primary shards\n"
+"                             of the snapshot to start; any other restore\n"
+"                             waits only when its restore request got no\n"
+"                             answer in time.\n"
 "  --safety-copies=N          How many copies kept even when they are old.\n"
 "  --subdirectory=PATTERN     The subdirectory that holds the new backup.\n"
 "  --snapshot-repository=NAME The name of the snapshot repository to be used (only elasticsearch cluster).\n"
@@ -13780,11 +13783,7 @@ S9sOptions::checkOptionsBackup()
                     m_options.at("elastic_restore_timeout_minutes").toString(),
                     minutes);
 
-            if (!getBool("elastic_restore_full_cluster"))
-                error =
-                    "The --elastic-restore-timeout-minutes option needs "
-                    "--elastic-restore-full-cluster.";
-            else if (read == MinutesNotWhole)
+            if (read == MinutesNotWhole)
                 error =
                     "The --elastic-restore-timeout-minutes option needs a "
                     "whole number of minutes.";
