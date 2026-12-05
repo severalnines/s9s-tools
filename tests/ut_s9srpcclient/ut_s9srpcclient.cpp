@@ -6064,9 +6064,10 @@ UtS9sRpcClient::testStopStartOpenBao()
 }
 
 /**
- * Adds to \p expected the login members every job carries. They come from the
- * config files or the environment ($USER, $HOME), so they differ between
- * machines; the values are taken from the options the client reads them from.
+ * Adds to \p expected the login members every job carries without a login
+ * option. The unit tests load no config file, so they come from the
+ * environment: ssh_user from $USER (absent when it is unset) and ssh_keyfile
+ * from $HOME.
  */
 static void
 addOsCredentials(
@@ -6079,12 +6080,6 @@ addOsCredentials(
 
     if (!options->osKeyFile().empty())
         expected["ssh_keyfile"] = options->osKeyFile();
-
-    if (!options->osPassword().empty())
-        expected["ssh_password"] = options->osPassword();
-
-    if (!options->osSudoPassword().empty())
-        expected["sudo_password"] = options->osSudoPassword();
 }
 
 /**
