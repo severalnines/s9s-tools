@@ -8834,7 +8834,9 @@ S9sOptions::printHelpBackup()
 "  --force                        Overwrite conflicting files left behind by a\n"
 "                                  previous restore (with --restore-controller).\n"
 "                                  With --restore it is copied into the job data;\n"
-"                                  an Elasticsearch rename needs it while the\n"
+"                                  --elastic-restore-cluster-state and\n"
+"                                  --elastic-restore-full-cluster need it, and an\n"
+"                                  Elasticsearch rename needs it while the\n"
 "                                  cluster has a closed index.\n"
 "  --save-cluster-info            Saves the information about one cluster.\n"
 "  --save-controller              Saves the entire controller into a file.\n"
@@ -8898,20 +8900,18 @@ S9sOptions::printHelpBackup()
 "                             restore fail before anything is restored. While\n"
 "                             the cluster has a closed index a rename needs\n"
 "                             --force, because a renamed index that lands on a\n"
-"                             closed index replaces it;\n"
-"                             --elastic-restore-cluster-state sets that force\n"
-"                             itself.\n"
+"                             closed index replaces it.\n"
 "  --elastic-restore-rename-replacement=STRING\n"
 "                             The new name of the indices the rename pattern\n"
 "                             matches (Elasticsearch and OpenSearch). Needs\n"
 "                             --elastic-restore-rename-pattern.\n"
 "  --elastic-restore-cluster-state\n"
 "                             Restore the cluster state too (Elasticsearch\n"
-"                             only). Sets the job's force option itself, because\n"
-"                             it replaces the persistent settings, index\n"
-"                             templates, ingest pipelines and ILM policies of\n"
-"                             the target cluster. With a rename, that force also\n"
-"                             lets a renamed index replace a closed index.\n"
+"                             only). Needs --force, because it replaces the\n"
+"                             persistent settings, index templates, ingest\n"
+"                             pipelines and ILM policies of the target cluster.\n"
+"                             With a rename, that --force also lets a renamed\n"
+"                             index replace a closed index.\n"
 "  --elastic-restore-feature-states=LIST\n"
 "                             Comma separated feature states to restore with\n"
 "                             the cluster state (Elasticsearch only). Needs\n"
@@ -8920,9 +8920,9 @@ S9sOptions::printHelpBackup()
 "                             Delete every index and data stream of the\n"
 "                             cluster, then restore; stop the clients first\n"
 "                             (Elasticsearch only). Not with the indices,\n"
-"                             rename or feature states options. Sets the job's\n"
-"                             force option itself, because it deletes every\n"
-"                             index and data stream of the target cluster.\n"
+"                             rename or feature states options. Needs --force,\n"
+"                             because it deletes every index and data stream of\n"
+"                             the target cluster.\n"
 "  --elastic-restore-timeout-minutes=N\n"
 "                             Minutes the full cluster restore waits for the\n"
 "                             restore to complete, 1 to 43200, default 1440\n"
@@ -13792,6 +13792,26 @@ S9sOptions::checkOptionsBackup()
                 error =
                     "The --elastic-restore-timeout-minutes option must be "
                     "between 1 and 43200.";
+        }
+
+        /*
+         * The controller runs these two only with the job's force option, as
+         * the user's consent to what they replace or delete; --force is the
+         * only thing that sets it.
+         */
+        if (error.empty() && !force())
+        {
+            if (getBool("elastic_restore_full_cluster"))
+                error =
+                    "The --elastic-restore-full-cluster option deletes every "
+                    "index and data stream of the target cluster before the "
+                    "restore. Add --force to restore the full cluster.";
+            else if (getBool("elastic_restore_cluster_state"))
+                error =
+                    "The --elastic-restore-cluster-state option replaces the "
+                    "persistent settings, index templates, ingest pipelines "
+                    "and ILM policies of the target cluster. Add --force to "
+                    "restore the cluster state.";
         }
 
         if (!error.empty())

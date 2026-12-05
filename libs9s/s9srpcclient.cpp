@@ -10452,16 +10452,6 @@ S9sRpcClient::restoreBackup()
     for (const auto &field : elasticRestore)
         jobData[field.first] = field.second;
 
-    // Restoring the cluster state replaces settings, templates, pipelines and
-    // policies, a full cluster restore deletes every index first; the
-    // controller runs either only with the force flag, and typing the option
-    // is the consent. Other restores are left as they were.
-    if (options->getBool("elastic_restore_cluster_state") ||
-            options->getBool("elastic_restore_full_cluster"))
-    {
-        jobData["force"] = true;
-    }
-
     // The jobspec describing the command.
     jobSpec["command"]    = "restore_backup";
     jobSpec["job_data"]   = jobData;

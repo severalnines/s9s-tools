@@ -411,9 +411,9 @@ characters and renames every item.
 A new name already taken by an open index, an alias or a data stream makes the
 restore fail before anything is restored. While the cluster has a closed index
 the restore is refused unless \fB\-\-force\fR is given, because a renamed index
-that lands on a closed index replaces it. A rename alone needs \fB\-\-force\fR
-typed; with \fB\-\-elastic\-restore\-cluster\-state\fR the force that option
-sets lets the rename replace a closed index without \fB\-\-force\fR.
+that lands on a closed index replaces it. With
+\fB\-\-elastic\-restore\-cluster\-state\fR, the \fB\-\-force\fR that option
+needs also lets the rename replace a closed index.
 
 .TP
 .BI \-\^\-elastic\-restore\-rename\-replacement= STRING
@@ -440,10 +440,10 @@ s9s backup \\
 .B \-\^\-elastic\-restore\-cluster\-state
 Restore the cluster state of the snapshot too. Elasticsearch only.
 The option replaces the persistent settings, index templates, ingest pipelines
-and ILM policies of the target cluster, so it sets the force option of the job
-itself; \fB\-\-force\fR need not be typed. With
-\fB\-\-elastic\-restore\-rename\-pattern\fR that force also lets a renamed index
-replace a closed index.
+and ILM policies of the target cluster, so it needs \fB\-\-force\fR; without it
+the command is refused before any job is created. With
+\fB\-\-elastic\-restore\-rename\-pattern\fR that \fB\-\-force\fR also lets a
+renamed index replace a closed index.
 
 .TP
 .BI \-\^\-elastic\-restore\-feature\-states= LIST
@@ -457,7 +457,8 @@ snapshot. Stop the clients of the cluster first. Elasticsearch only; can
 not be used with \fB\-\-elastic\-restore\-indices\fR, the rename options or
 \fB\-\-elastic\-restore\-feature\-states\fR.
 The option deletes every index and data stream of the target cluster, so it
-sets the force option of the job itself; \fB\-\-force\fR need not be typed.
+needs \fB\-\-force\fR; without it the command is refused before any job is
+created.
 
 .B EXAMPLE
 .nf
@@ -467,6 +468,7 @@ s9s backup \\
     --backup-id=10 \\
     --elastic-restore-full-cluster \\
     --elastic-restore-cluster-state \\
+    --force \\
     --log
 .fi
 
@@ -823,10 +825,10 @@ directory.
 .B \-\^\-force
 With \fB\-\-restore\-controller\fR, overwrite the conflicting files left behind
 by a previous restore. With \fB\-\-restore\fR the option is copied into the
-data of the restore job. An Elasticsearch or OpenSearch restore that renames
-indices needs it while the cluster has a closed index;
-\fB\-\-elastic\-restore\-cluster\-state\fR and
-\fB\-\-elastic\-restore\-full\-cluster\fR set it themselves.
+data of the restore job. \fB\-\-elastic\-restore\-cluster\-state\fR and
+\fB\-\-elastic\-restore\-full\-cluster\fR are refused without it, and an
+Elasticsearch or OpenSearch restore that renames indices needs it while the
+cluster has a closed index.
 
 .\"
 .\" The backup format string.

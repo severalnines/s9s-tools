@@ -2900,14 +2900,25 @@ UtS9sOptions::testElasticRestoreOptions()
         return options->readOptions(&argc, (char **)argv.data());
     };
 
-    // Every selecting option together is accepted.
+    // Every selecting option together is accepted, with the --force the
+    // cluster state needs, and --force is kept as given.
     S9S_VERIFY(readWith({
             "--restore",
             "--elastic-restore-indices=logs-*, metrics",
             "--elastic-restore-rename-pattern=(.+)",
             "--elastic-restore-rename-replacement=restored_$1",
             "--elastic-restore-cluster-state",
-            "--elastic-restore-feature-states=security,kibana" }));
+            "--elastic-restore-feature-states=security,kibana",
+            "--force" }));
+    S9S_VERIFY(options->hasForceOption());
+    S9S_VERIFY(options->force());
+
+    // Without the cluster state and the full cluster no --force is needed.
+    S9S_VERIFY(readWith({
+            "--restore",
+            "--elastic-restore-indices=logs-*, metrics",
+            "--elastic-restore-rename-pattern=(.+)",
+            "--elastic-restore-rename-replacement=restored_$1" }));
     S9S_VERIFY(!options->hasForceOption());
 
     // The rename options are accepted with --force, which a rename restore
@@ -2924,7 +2935,17 @@ UtS9sOptions::testElasticRestoreOptions()
     S9S_VERIFY(readWith({
             "--restore",
             "--elastic-restore-full-cluster",
-            "--elastic-restore-cluster-state" }));
+            "--elastic-restore-cluster-state",
+            "--force" }));
+
+    const char *clusterStateNeedsForce =
+        "The --elastic-restore-cluster-state option replaces the persistent "
+        "settings, index templates, ingest pipelines and ILM policies of the "
+        "target cluster. Add --force to restore the cluster state.";
+    const char *fullClusterNeedsForce =
+        "The --elastic-restore-full-cluster option deletes every index and "
+        "data stream of the target cluster before the restore. Add --force "
+        "to restore the full cluster.";
 
     const struct { std::vector<const char *> extra; const char *error; }
     refused[] = {
@@ -2979,6 +3000,27 @@ UtS9sOptions::testElasticRestoreOptions()
         { { "--create", "--elastic-restore-cluster-state" },
           "The --elastic-restore-* options can only be used with "
           "--restore." },
+        // The two options that replace or delete data on the target cluster
+        // need --force typed: the controller refuses them without the job's
+        // force option, and the client does not give it by itself.
+        { { "--restore", "--elastic-restore-cluster-state" },
+          clusterStateNeedsForce },
+        { { "--restore", "--elastic-restore-cluster-state",
+            "--elastic-restore-feature-states=security" },
+          clusterStateNeedsForce },
+        { { "--restore", "--elastic-restore-cluster-state",
+            "--elastic-restore-rename-pattern=(.+)",
+            "--elastic-restore-rename-replacement=restored_$1" },
+          clusterStateNeedsForce },
+        { { "--restore", "--elastic-restore-full-cluster" },
+          fullClusterNeedsForce },
+        { { "--restore", "--elastic-restore-full-cluster",
+            "--elastic-restore-timeout-minutes=90" },
+          fullClusterNeedsForce },
+        // With both, the full cluster is named: it is what deletes data.
+        { { "--restore", "--elastic-restore-full-cluster",
+            "--elastic-restore-cluster-state" },
+          fullClusterNeedsForce },
     };
 
     for (const auto &entry : refused)
@@ -3018,7 +3060,7 @@ UtS9sOptions::testElasticRestoreLists()
             const char *argv[] = {
                 "/bin/s9s", "backup", "--restore", "--cluster-id=1",
                 "--backup-id=5", "--elastic-restore-cluster-state",
-                argument.c_str(), nullptr };
+                "--force", argument.c_str(), nullptr };
             int         argc = sizeof(argv) / sizeof(char *) - 1;
 
             S9sOptions::uninit();
@@ -3071,7 +3113,8 @@ UtS9sOptions::testElasticRestoreTimeoutMinutes()
             "--elastic-restore-timeout-minutes=1",
             "--elastic-restore-timeout-minutes=43200" })
     {
-        S9S_VERIFY(readWith({ "--elastic-restore-full-cluster", minutes }));
+        S9S_VERIFY(readWith({
+                "--elastic-restore-full-cluster", "--force", minutes }));
     }
 
     const char *needsFullCluster =

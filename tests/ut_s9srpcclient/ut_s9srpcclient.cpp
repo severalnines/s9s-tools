@@ -6175,6 +6175,7 @@ UtS9sRpcClient::testRestoreBackupElastic()
         "--elastic-restore-rename-replacement=restored_$1",
         "--elastic-restore-cluster-state",
         "--elastic-restore-feature-states=security,kibana",
+        "--force",
         nullptr };
     int argc1 = sizeof(argv1) / sizeof(char *) - 1;
 
@@ -6223,7 +6224,7 @@ UtS9sRpcClient::testRestoreBackupElastic()
 
     const char *argv2[] = {
         "/bin/s9s", "backup", "--restore", "--cluster-id=1", "--backup-id=5",
-        "--elastic-restore-full-cluster",
+        "--elastic-restore-full-cluster", "--force",
         nullptr };
     int argc2 = sizeof(argv2) / sizeof(char *) - 1;
 
@@ -6252,13 +6253,13 @@ UtS9sRpcClient::testRestoreBackupElastic()
 }
 
 /**
+ * The job's force option comes from --force alone, as in every other job.
  * Restoring the cluster state or the full cluster replaces or deletes data on
- * the target cluster, and the controller refuses either unless the job's force
- * flag is set; typing the option is the consent, so it sets the flag. Every
- * other restore keeps its job_data unchanged: no "force" member unless --force
- * was given. A rename restore needs --force while the cluster has a closed
- * index, and --force reaches its job_data; with the cluster state the force
- * that option sets covers the rename too.
+ * the target cluster and the controller refuses either without the force
+ * option; the client refuses them without --force (see ut_s9soptions), so the
+ * user gives the consent, not the client. A rename restore needs --force while
+ * the cluster has a closed index. Without --force no restore carries a "force"
+ * member.
  */
 bool
 UtS9sRpcClient::testRestoreBackupElasticForce()
@@ -6272,10 +6273,10 @@ UtS9sRpcClient::testRestoreBackupElasticForce()
     };
 
     const Case cases[] = {
-        { { "--elastic-restore-cluster-state" }, "true" },
-        { { "--elastic-restore-full-cluster" }, "true" },
+        { { "--elastic-restore-cluster-state", "--force" }, "true" },
+        { { "--elastic-restore-full-cluster", "--force" }, "true" },
         { { "--elastic-restore-full-cluster",
-            "--elastic-restore-cluster-state" }, "true" },
+            "--elastic-restore-cluster-state", "--force" }, "true" },
         { { nullptr }, "absent" },
         { { "--elastic-restore-indices=logs-*" }, "absent" },
         { { "--elastic-restore-indices=logs-*",
@@ -6285,13 +6286,12 @@ UtS9sRpcClient::testRestoreBackupElasticForce()
             "--elastic-restore-rename-replacement=r_$1" }, "absent" },
         // The --force option keeps working on a restore as it always did.
         { { "--force" }, "true" },
-        // The force the cluster state sets also lets the rename replace a
-        // closed index: no --force is needed for that.
+        // The --force given for the cluster state is also what lets the
+        // rename replace a closed index.
         { { "--elastic-restore-cluster-state",
             "--elastic-restore-rename-pattern=(.+)",
-            "--elastic-restore-rename-replacement=r_$1" }, "true" },
-        // Without the cluster state a rename restore takes --force from the
-        // user, nothing sets it.
+            "--elastic-restore-rename-replacement=r_$1", "--force" },
+          "true" },
         { { "--elastic-restore-rename-pattern=(.+)",
             "--elastic-restore-rename-replacement=r_$1", "--force" }, "true" },
         { { "--elastic-restore-indices=logs-*",
@@ -6337,6 +6337,39 @@ UtS9sRpcClient::testRestoreBackupElasticForce()
                 name + ": force " + testCase.force);
     }
 
+    /*
+     * The client sets no force of its own. The option check refuses these
+     * without --force, so the request is built here from the options it
+     * refused: it must not carry "force".
+     */
+    const struct { const char *option; const char *key; } refused[] = {
+        { "--elastic-restore-cluster-state", "elastic_restore_cluster_state" },
+        { "--elastic-restore-full-cluster", "elastic_restore_full_cluster" },
+    };
+
+    for (const auto &entry : refused)
+    {
+        const char *option = entry.option;
+        const char *argv[] = {
+            "/bin/s9s", "backup", "--restore", "--cluster-id=1",
+            "--backup-id=5", option, nullptr };
+        int         argc = sizeof(argv) / sizeof(char *) - 1;
+
+        S9sOptions::uninit();
+        S9S_VERIFY(!S9sOptions::instance()->readOptions(&argc, (char **)argv));
+        S9S_VERIFY(S9sOptions::instance()->getBool(entry.key));
+
+        S9sRpcClientTester client;
+        S9S_VERIFY(client.restoreBackup());
+
+        S9sVariantMap jobData = client.lastPayload()
+            .valueByPath("/job/job_spec/job_data").toVariantMap();
+
+        S9S_COMPARE(S9sString(option) + ": force " +
+                (jobData.contains("force") ? "present" : "absent"),
+                S9sString(option) + ": force absent");
+    }
+
     S9sOptions::uninit();
     return true;
 }
@@ -6353,9 +6386,9 @@ UtS9sRpcClient::testRestoreBackupElasticTimeout()
     {
         const char *argv[] = {
             "/bin/s9s", "backup", "--restore", "--cluster-id=1",
-            "--backup-id=5", "--elastic-restore-full-cluster", timeout,
-            nullptr };
-        int argc = timeout == nullptr ? 6 : 7;
+            "--backup-id=5", "--elastic-restore-full-cluster", "--force",
+            timeout, nullptr };
+        int argc = timeout == nullptr ? 7 : 8;
 
         S9sOptions::uninit();
         if (!S9sOptions::instance()->readOptions(&argc, (char **)argv))
