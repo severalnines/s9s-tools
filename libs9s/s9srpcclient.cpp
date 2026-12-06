@@ -10368,6 +10368,43 @@ S9sRpcClient::verifyBackup()
 }
 
 /**
+ * \returns true if \p version, as serverVersion() returns it (e.g.
+ *   "2.5.2.12345"), is \p major.\p minor.\p patch or later. A version whose
+ *   first three parts are not all numbers is not known and is not later.
+ */
+static bool
+isControllerVersionAtLeast(
+        const S9sString &version,
+        const int        major,
+        const int        minor,
+        const int        patch)
+{
+    const S9sVariantList parts    = version.split(".");
+    const int            wanted[] = { major, minor, patch };
+
+    if (parts.size() < 3u)
+        return false;
+
+    for (uint idx = 0u; idx < 3u; ++idx)
+    {
+        const S9sString part = parts[idx].toString();
+
+        if (part.empty() || part.size() > 6u ||
+                part.find_first_not_of("0123456789") != std::string::npos)
+        {
+            return false;
+        }
+
+        const int number = part.toInt();
+
+        if (number != wanted[idx])
+            return number > wanted[idx];
+    }
+
+    return true;
+}
+
+/**
  * \returns true if the request sent and a return is received (even if the reply
  *   is an error message).
  *
@@ -10444,6 +10481,65 @@ S9sRpcClient::restoreBackup()
 
     if (options->clusterDecryptionKey() > 0)
         jobData["cluster_decryption_key"] = options->clusterDecryptionKey();
+
+    // What an Elasticsearch or OpenSearch restore brings back, sent only
+    // when the options were given.
+    S9sVariantMap elasticRestore = options->elasticRestoreOptions();
+
+    /*
+     * A controller before 2.5.2 reads only the backup of a restore job and
+     * ignores these options, so it would restore the whole snapshot instead
+     * of what was asked for. They go only to a controller known to read them.
+     * The version comes from the reply to the login; when the client could
+     * not log in first, it is asked for once here.
+     */
+    if (!elasticRestore.empty())
+    {
+        if (serverVersion().empty())
+            detectVersion();
+
+        const S9sString controllerVersion = serverVersion();
+
+        if (!isControllerVersionAtLeast(controllerVersion, 2, 5, 2))
+        {
+            S9sString names;
+            S9sString which;
+            S9sString message;
+
+            for (const auto &field : elasticRestore)
+            {
+                S9sString name = field.first;
+
+                name.replace("_", "-");
+                if (!names.empty())
+                    names += ", ";
+
+                names += "--" + name;
+            }
+
+            if (controllerVersion.empty())
+                which = "this controller's version is not known";
+            else
+                which = "this controller is " + controllerVersion;
+
+            message.sprintf(
+                    "The %s option%s need%s ClusterControl controller 2.5.2 "
+                    "or later; %s. Nothing was sent.",
+                    STR(names),
+                    elasticRestore.size() > 1u ? "s" : "",
+                    elasticRestore.size() > 1u ? "" : "s",
+                    STR(which));
+
+            m_priv->m_reply.clear();
+            m_priv->m_reply["request_status"] = "InvalidRequest";
+            m_priv->m_reply["error_string"]   = message;
+            options->setExitStatus(S9sOptions::BadOptions);
+            return false;
+        }
+    }
+
+    for (const auto &field : elasticRestore)
+        jobData[field.first] = field.second;
 
     // The jobspec describing the command.
     jobSpec["command"]    = "restore_backup";
