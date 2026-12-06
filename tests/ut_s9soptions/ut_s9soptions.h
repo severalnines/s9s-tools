@@ -79,4 +79,7 @@ class UtS9sOptions : public S9sUnitTest
         bool testShardId();
         bool testIncludeShardsInfo();
         bool testEditShard();
+        bool testElasticRestoreOptions();
+        bool testElasticRestoreLists();
+        bool testElasticRestoreTimeoutMinutes();
 };
