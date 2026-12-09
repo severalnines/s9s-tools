@@ -1772,16 +1772,91 @@ S9sBusinessLogic::waitForJob(
  * \param clusterId The ID of the cluster to drop.
  *
  * Creates the job that drops the cluster and follows it as the command line
- * options ask.
+ * options ask. With --uninstall a job removing the software from the nodes
+ * runs first, and the cluster is dropped only if that job FINISHED: this waits
+ * for it to end even without --wait.
  */
 void
 S9sBusinessLogic::executeDropCluster(
         S9sRpcClient &client,
         const int     clusterId)
 {
-    bool success = client.dropCluster();
+    S9sOptions    *options = S9sOptions::instance();
+    S9sRpcReply    created;
+    bool           success;
 
+    if (options->uninstall())
+    {
+        success = client.uninstallClusterSoftware();
+        created = client.reply();
+        maybeJobRegistered(client, clusterId, success);
+
+        if (!success || !created.isOk())
+        {
+            PRINT_ERROR("Cluster %d was not dropped.", clusterId);
+            options->setExitStatus(S9sOptions::Failed);
+            return;
+        }
+
+        if (jobEndStatus(created.jobId(), client) != "FINISHED")
+        {
+            PRINT_ERROR(
+                    "The software was not removed from all nodes of cluster "
+                    "%d; the cluster was not dropped. See job %d.",
+                    clusterId, created.jobId());
+
+            options->setExitStatus(S9sOptions::JobFailed);
+            return;
+        }
+    }
+
+    success = client.dropCluster();
     maybeJobRegistered(client, clusterId, success);
+}
+
+/**
+ * \param jobId The ID of the job to wait for.
+ * \param client The client for the communication.
+ * \returns The status the job ended in (FINISHED, FAILED or ABORTED), or an
+ *   empty string if the controller could not tell.
+ *
+ * Waits for the job to end without printing anything.
+ */
+S9sString
+S9sBusinessLogic::jobEndStatus(
+        const int     jobId,
+        S9sRpcClient &client)
+{
+    S9sRpcReply    reply;
+    S9sVariantMap  job;
+    S9sString      status;
+    int            nFailures = 0;
+
+    for (;;)
+    {
+        if (client.getJobInstanceForWait(jobId) && client.reply().isOk())
+        {
+            reply  = client.reply();
+            job    = reply["job"].toVariantMap();
+            status = job["status"].toString();
+            if (status == "FINISHED" || status == "FAILED" ||
+                    status == "ABORTED")
+            {
+                return status;
+            }
+
+            nFailures = 0;
+        } else if (client.reply().isAuthRequired())
+        {
+            if (++nFailures > 3 || !client.authenticate())
+                return S9sString();
+        } else if (++nFailures > 3)
+        {
+            return S9sString();
+        }
+
+        sleep(1);
+    }
 }
 
 void

@@ -476,6 +476,7 @@ class S9sRpcClient
         bool stopCluster();
         bool startCluster();
         bool dropCluster();
+        bool uninstallClusterSoftware();
 
         bool createMaintenanceWithJob();
         bool disableRecoveryWithJob();

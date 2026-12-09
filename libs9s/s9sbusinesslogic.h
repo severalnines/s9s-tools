@@ -68,6 +68,10 @@ class S9sBusinessLogic
                 const int     jobId,
                 S9sRpcClient &client);
 
+        S9sString jobEndStatus(
+                const int     jobId,
+                S9sRpcClient &client);
+
         void executeUserList(S9sRpcClient &client);
         void executeGroupList(S9sRpcClient &client);
         void executeAccountList(S9sRpcClient &client);

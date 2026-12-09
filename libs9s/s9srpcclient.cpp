@@ -8962,9 +8962,7 @@ S9sRpcClient::renewCert()
  *   reply is an error notification).
  *
  * This function will create a "remove_cluster" job that will eventually drop
- * the cluster from the cmon controller. With --uninstall the job also asks the
- * controller to remove the software, the configuration and the data from the
- * nodes.
+ * the cluster from the cmon controller.
  */
 bool
 S9sRpcClient::dropCluster()
@@ -8996,12 +8994,6 @@ S9sRpcClient::dropCluster()
     if (options->hasRemoveCertificatesOption())
         jobData["remove_certificates"] = options->removeCertificates();
 
-    // Send the key only when asked, so the controller keeps its default
-    // otherwise. The controller refuses it for cluster types that do not
-    // support it.
-    if (options->uninstall())
-        jobData["enable_uninstall"] = true;
-
     // Well, this is not going to work.
     if (options->hasClusterNameOption())
         jobData["cluster_name"] = options->clusterName();
@@ -9022,6 +9014,34 @@ S9sRpcClient::dropCluster()
     retval = executeRequest(uri, request);
 
     return retval;
+}
+
+/**
+ * \returns true if the request was sent and the reply was received (even if the
+ *   reply is an error notification).
+ *
+ * Creates an "uninstall_cluster_software" job on the cluster that removes the
+ * database software from every node of the cluster and leaves the cluster
+ * managed.
+ */
+bool
+S9sRpcClient::uninstallClusterSoftware()
+{
+    S9sOptions    *options = S9sOptions::instance();
+    S9sVariantMap  request = composeRequest();
+    S9sVariantMap  job     = composeJob();
+    S9sVariantMap  jobSpec;
+
+    jobSpec["command"]   = "uninstall_cluster_software";
+
+    if (!options->title().empty())
+        job["title"] = options->title();
+
+    job["job_spec"]      = jobSpec;
+    request["operation"] = "createJobInstance";
+    request["job"]       = job;
+
+    return executeRequest("/v2/jobs/", request);
 }
 
 bool
