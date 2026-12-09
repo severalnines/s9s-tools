@@ -241,6 +241,7 @@ UtS9sRpcClient::runTest(
     PERFORM_TEST(testElasticVendorPrecheck, retval);
     PERFORM_TEST(testAddShardClickHouse,  retval);
     PERFORM_TEST(testRemoveShard,         retval);
+    PERFORM_TEST(testDropCluster,         retval);
     PERFORM_TEST(testEditShard,           retval);
     PERFORM_TEST(testGetAlarmHistory,     retval);
     PERFORM_TEST(testAddShardRejectsNonClickHouseNodes, retval);
@@ -2400,6 +2401,53 @@ UtS9sRpcClient::testRemoveShard()
     }
 
     options->setExitStatus(S9sOptions::ExitOk);
+    return true;
+}
+
+/**
+ * This function tests that dropCluster() asks the controller to uninstall the
+ * software only when --uninstall is given, and leaves the key out otherwise so
+ * the controller keeps its own default.
+ */
+bool
+UtS9sRpcClient::testDropCluster()
+{
+    S9sOptions *options = S9sOptions::instance();
+
+    {
+        S9sRpcClientTester client;
+        options->m_options.clear();
+        options->m_options["cluster_id"] = 7;
+
+        S9S_VERIFY(client.dropCluster());
+        S9S_COMPARE(client.uri(0), "/v2/jobs/");
+
+        S9sVariantMap payload = client.lastPayload();
+        S9S_COMPARE(payload["operation"].toString(), "createJobInstance");
+        S9S_COMPARE(payload.valueByPath("/job/job_spec/command").toString(), "remove_cluster");
+        S9S_COMPARE(payload.valueByPath(JOB_DATA "clusterid"), 7);
+
+        S9sVariantMap jobData = payload.valueByPath("/job/job_spec/job_data").toVariantMap();
+        S9S_VERIFY(jobData.contains("clusterid"));
+        S9S_VERIFY(!jobData.contains("enable_uninstall"));
+    }
+
+    {
+        S9sRpcClientTester client;
+        options->m_options.clear();
+        options->m_options["cluster_id"] = 7;
+        options->m_options["uninstall"]  = true;
+
+        S9S_VERIFY(client.dropCluster());
+
+        S9sVariantMap payload = client.lastPayload();
+        S9S_COMPARE(payload.valueByPath("/job/job_spec/command").toString(), "remove_cluster");
+        S9S_COMPARE(payload.valueByPath(JOB_DATA "clusterid"), 7);
+        S9S_VERIFY(payload.valueByPath(JOB_DATA "enable_uninstall").isBoolean());
+        S9S_VERIFY(payload.valueByPath(JOB_DATA "enable_uninstall").toBoolean());
+    }
+
+    options->m_options.clear();
     return true;
 }
 

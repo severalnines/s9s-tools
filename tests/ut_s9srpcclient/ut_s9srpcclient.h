@@ -76,6 +76,7 @@ class UtS9sRpcClient : public S9sUnitTest
         bool testElasticVendorPrecheck();
         bool testAddShardClickHouse();
         bool testRemoveShard();
+        bool testDropCluster();
         bool testEditShard();
         bool testGetAlarmHistory();
         bool testAddShardRejectsNonClickHouseNodes();
