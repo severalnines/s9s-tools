@@ -9245,7 +9245,10 @@ S9sOptions::printHelpCluster()
 "                             cmon_N.cnf.\n"
 "  --uninstall                Uninstall software when removing a node. With\n"
 "                             --remove-shard, delete the packages, configuration\n"
-"                             and data of the shard's reachable replicas.\n"
+"                             and data of the shard's reachable replicas. With\n"
+"                             --drop, uninstall the software of an\n"
+"                             Elasticsearch or OpenSearch cluster's nodes\n"
+"                             (other cluster types refuse it).\n"
 
 "\n"
 " Options for cluster creation\n"

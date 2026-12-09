@@ -2424,10 +2424,13 @@ UtS9sRpcClient::testDropCluster()
 
         S9sVariantMap payload = client.lastPayload();
         S9S_COMPARE(payload["operation"].toString(), "createJobInstance");
-        S9S_COMPARE(payload.valueByPath("/job/job_spec/command").toString(), "remove_cluster");
+        S9S_COMPARE(
+                payload.valueByPath("/job/job_spec/command").toString(),
+                "remove_cluster");
         S9S_COMPARE(payload.valueByPath(JOB_DATA "clusterid"), 7);
 
-        S9sVariantMap jobData = payload.valueByPath("/job/job_spec/job_data").toVariantMap();
+        S9sVariantMap jobData
+                = payload.valueByPath("/job/job_spec/job_data").toVariantMap();
         S9S_VERIFY(jobData.contains("clusterid"));
         S9S_VERIFY(!jobData.contains("enable_uninstall"));
     }
@@ -2441,10 +2444,14 @@ UtS9sRpcClient::testDropCluster()
         S9S_VERIFY(client.dropCluster());
 
         S9sVariantMap payload = client.lastPayload();
-        S9S_COMPARE(payload.valueByPath("/job/job_spec/command").toString(), "remove_cluster");
+        S9S_COMPARE(
+                payload.valueByPath("/job/job_spec/command").toString(),
+                "remove_cluster");
         S9S_COMPARE(payload.valueByPath(JOB_DATA "clusterid"), 7);
-        S9S_VERIFY(payload.valueByPath(JOB_DATA "enable_uninstall").isBoolean());
-        S9S_VERIFY(payload.valueByPath(JOB_DATA "enable_uninstall").toBoolean());
+        S9S_VERIFY(
+                payload.valueByPath(JOB_DATA "enable_uninstall").isBoolean());
+        S9S_VERIFY(
+                payload.valueByPath(JOB_DATA "enable_uninstall").toBoolean());
     }
 
     options->m_options.clear();

@@ -8962,7 +8962,8 @@ S9sRpcClient::renewCert()
  *   reply is an error notification).
  *
  * This function will create a "remove_cluster" job that will eventually drop
- * the cluster from the cmon controller.
+ * the cluster from the cmon controller. With --uninstall the job also asks the
+ * controller to uninstall the software from the nodes.
  */
 bool
 S9sRpcClient::dropCluster()
@@ -8993,6 +8994,12 @@ S9sRpcClient::dropCluster()
 
     if (options->hasRemoveCertificatesOption())
         jobData["remove_certificates"] = options->removeCertificates();
+
+    // Send the key only when asked, so the controller keeps its default
+    // otherwise. The controller refuses it for cluster types that do not
+    // support it.
+    if (options->uninstall())
+        jobData["enable_uninstall"] = true;
 
     // Well, this is not going to work.
     if (options->hasClusterNameOption())

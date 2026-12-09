@@ -461,7 +461,23 @@ s9s cluster \\
     --wait
 .fi
 
-.TP 
+The \fB\-\-uninstall\fR option can be used to also remove the software installed
+on the nodes. It stops the Elasticsearch or OpenSearch service on each node and
+removes its packages; the configuration and data folders stay on the nodes. It
+is supported for Elasticsearch and OpenSearch clusters only; for other cluster
+types the controller refuses the job before anything is changed. Without this
+option the software stays installed and running on the nodes.
+
+.B EXAMPLE
+.nf
+s9s cluster \\
+    --drop \\
+    --uninstall \\
+    --cluster-id=1 \\
+    --wait
+.fi
+
+.TP
 .B --enable-recovery
 Creates a job that will enable the autorecovery for both the cluster and the
 nodes in the cluster.
