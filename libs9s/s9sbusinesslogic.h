@@ -36,9 +36,7 @@ class S9sBusinessLogic
                 const int     jobId, 
                 S9sRpcClient &client);
 
-        void executeDropCluster(
-                S9sRpcClient &client,
-                const int     clusterId);
+        void executeDropCluster(S9sRpcClient &client, const int clusterId);
 
     protected:
         virtual void 
@@ -68,9 +66,7 @@ class S9sBusinessLogic
                 const int     jobId,
                 S9sRpcClient &client);
 
-        S9sString jobEndStatus(
-                const int     jobId,
-                S9sRpcClient &client);
+        S9sString jobEndStatus(const int jobId, S9sRpcClient &client);
 
         void executeUserList(S9sRpcClient &client);
         void executeGroupList(S9sRpcClient &client);

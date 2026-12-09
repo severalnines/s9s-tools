@@ -9027,12 +9027,12 @@ S9sRpcClient::dropCluster()
 bool
 S9sRpcClient::uninstallClusterSoftware()
 {
-    S9sOptions    *options = S9sOptions::instance();
-    S9sVariantMap  request = composeRequest();
-    S9sVariantMap  job     = composeJob();
-    S9sVariantMap  jobSpec;
+    S9sOptions   *options = S9sOptions::instance();
+    S9sVariantMap request = composeRequest();
+    S9sVariantMap job     = composeJob();
+    S9sVariantMap jobSpec;
 
-    jobSpec["command"]   = "uninstall_cluster_software";
+    jobSpec["command"] = "uninstall_cluster_software";
 
     if (!options->title().empty())
         job["title"] = options->title();

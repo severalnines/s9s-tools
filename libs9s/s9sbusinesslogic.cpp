@@ -1777,13 +1777,11 @@ S9sBusinessLogic::waitForJob(
  * for it to end even without --wait.
  */
 void
-S9sBusinessLogic::executeDropCluster(
-        S9sRpcClient &client,
-        const int     clusterId)
+S9sBusinessLogic::executeDropCluster(S9sRpcClient &client, const int clusterId)
 {
-    S9sOptions    *options = S9sOptions::instance();
-    S9sRpcReply    created;
-    bool           success;
+    S9sOptions *options = S9sOptions::instance();
+    S9sRpcReply created;
+    bool        success;
 
     if (options->uninstall())
     {
@@ -1803,7 +1801,8 @@ S9sBusinessLogic::executeDropCluster(
             PRINT_ERROR(
                     "The software was not removed from all nodes of cluster "
                     "%d; the cluster was not dropped. See job %d.",
-                    clusterId, created.jobId());
+                    clusterId,
+                    created.jobId());
 
             options->setExitStatus(S9sOptions::JobFailed);
             return;
@@ -1823,14 +1822,12 @@ S9sBusinessLogic::executeDropCluster(
  * Waits for the job to end without printing anything.
  */
 S9sString
-S9sBusinessLogic::jobEndStatus(
-        const int     jobId,
-        S9sRpcClient &client)
+S9sBusinessLogic::jobEndStatus(const int jobId, S9sRpcClient &client)
 {
-    S9sRpcReply    reply;
-    S9sVariantMap  job;
-    S9sString      status;
-    int            nFailures = 0;
+    S9sRpcReply   reply;
+    S9sVariantMap job;
+    S9sString     status;
+    int           nFailures = 0;
 
     for (;;)
     {
@@ -1839,18 +1836,20 @@ S9sBusinessLogic::jobEndStatus(
             reply  = client.reply();
             job    = reply["job"].toVariantMap();
             status = job["status"].toString();
-            if (status == "FINISHED" || status == "FAILED" ||
-                    status == "ABORTED")
+            if (status == "FINISHED" || status == "FAILED"
+                || status == "ABORTED")
             {
                 return status;
             }
 
             nFailures = 0;
-        } else if (client.reply().isAuthRequired())
+        }
+        else if (client.reply().isAuthRequired())
         {
             if (++nFailures > 3 || !client.authenticate())
                 return S9sString();
-        } else if (++nFailures > 3)
+        }
+        else if (++nFailures > 3)
         {
             return S9sString();
         }
