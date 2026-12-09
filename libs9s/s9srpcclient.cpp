@@ -8963,7 +8963,8 @@ S9sRpcClient::renewCert()
  *
  * This function will create a "remove_cluster" job that will eventually drop
  * the cluster from the cmon controller. With --uninstall the job also asks the
- * controller to uninstall the software from the nodes.
+ * controller to remove the software, the configuration and the data from the
+ * nodes.
  */
 bool
 S9sRpcClient::dropCluster()

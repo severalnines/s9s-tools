@@ -428,8 +428,9 @@ s9s cluster \\
 
 .TP
 .B --drop
-Removes the cluster from the Cmon controller. The cluster remains operational,
-but the controller will no longer manage or monitor it.
+Removes the cluster from the Cmon controller. The cluster remains operational
+(unless \fB\-\-uninstall\fR is given, see below), but the controller will no
+longer manage or monitor it.
 
 Without \fB\-\-force\fR the first failing removal step (stopping the cluster
 management, deleting the backups) fails the job and the cleanup stops there.
@@ -461,12 +462,16 @@ s9s cluster \\
     --wait
 .fi
 
-The \fB\-\-uninstall\fR option can be used to also remove the software installed
-on the nodes. It stops the Elasticsearch or OpenSearch service on each node and
-removes its packages; the configuration and data folders stay on the nodes. It
-is supported for Elasticsearch and OpenSearch clusters only; for other cluster
-types the controller refuses the job before anything is changed. Without this
-option the software stays installed and running on the nodes.
+The \fB\-\-uninstall\fR option can be used to also remove the software, the
+configuration and the data from the nodes. On an Elasticsearch or OpenSearch
+cluster it stops the search service on each database node, removes the
+vendor's server package, and deletes its configuration folder and the node's
+data folder, before the cluster is removed from ClusterControl. The job log
+lists every folder that was deleted and, for each host, whether the software
+was removed. Other cluster types refuse the job and nothing is changed.
+Without this option the software, the configuration and the data stay on the
+nodes. \fB\-\-uninstall\fR needs a controller that supports it with
+\fB\-\-drop\fR; an older controller ignores it and only drops the cluster.
 
 .B EXAMPLE
 .nf
