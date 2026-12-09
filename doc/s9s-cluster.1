@@ -462,16 +462,24 @@ s9s cluster \\
     --wait
 .fi
 
-The \fB\-\-uninstall\fR option can be used to also remove the software, the
-configuration and the data from the nodes. On an Elasticsearch or OpenSearch
-cluster it stops the search service on each database node, removes the
-vendor's server package, and deletes its configuration folder and the node's
-data folder, before the cluster is removed from ClusterControl. The job log
-lists every folder that was deleted and, for each host, whether the software
-was removed. Other cluster types refuse the job and nothing is changed.
-Without this option the software, the configuration and the data stay on the
-nodes. \fB\-\-uninstall\fR needs a controller that supports it with
-\fB\-\-drop\fR; an older controller ignores it and only drops the cluster.
+The \fB\-\-uninstall\fR option removes the software from the nodes before the
+cluster is dropped. s9s first creates a job on the cluster that stops the search
+service on each node, removes the server package, and deletes the configuration
+folder and the node's data folder; of a data folder set at creation, only the
+contents the search engine owns are deleted. The job log lists every folder
+that was deleted and, for each host, whether the software was removed. Only
+when that job finished on every node does s9s create the job that drops the
+cluster. Otherwise the cluster is not dropped, s9s exits with an error and
+names the job to look at.
+
+This is supported for Elasticsearch and OpenSearch clusters only: on other
+cluster types the first job fails, nothing is changed and nothing is dropped.
+A controller without this support fails or rejects the first job, so nothing
+is dropped either. s9s waits for the first job to end even without
+\fB\-\-wait\fR, because it decides on its result whether to drop the
+cluster; with \fB\-\-wait\fR or \fB\-\-log\fR both jobs are followed.
+Without \fB\-\-uninstall\fR the software, the configuration and the data
+stay on the nodes.
 
 .B EXAMPLE
 .nf
