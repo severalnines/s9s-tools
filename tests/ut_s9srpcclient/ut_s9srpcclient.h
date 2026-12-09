@@ -77,6 +77,7 @@ class UtS9sRpcClient : public S9sUnitTest
         bool testAddShardClickHouse();
         bool testRemoveShard();
         bool testDropCluster();
+        bool testDropClusterUninstallFirst();
         bool testEditShard();
         bool testGetAlarmHistory();
         bool testAddShardRejectsNonClickHouseNodes();
@@ -188,6 +189,7 @@ class S9sRpcClientTester : public S9sRpcClient
 
         int           nRequests(const S9sString &operation) const;
         S9sVariantMap request(const S9sString &operation) const;
+        S9sVariantList requests() const;
 
         void setOnRequest(std::function<void(const S9sString &uri)> hook);
 

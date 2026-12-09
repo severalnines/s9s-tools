@@ -23,6 +23,7 @@
 #include "s9soptions.h"
 #include "s9srpcreply.h"
 #include "s9srpcclient_p.h"
+#include "s9sbusinesslogic.h"
 
 #include <cstdio>
 #include <cstring>
@@ -156,6 +157,15 @@ S9sRpcClientTester::request(const S9sString &operation) const
     return S9sVariantMap();
 }
 
+/**
+ * \returns Every request sent so far, in the order they were sent.
+ */
+S9sVariantList
+S9sRpcClientTester::requests() const
+{
+    return m_requests;
+}
+
 S9sString 
 S9sRpcClientTester::uri(
         const uint index) const
@@ -242,6 +252,7 @@ UtS9sRpcClient::runTest(
     PERFORM_TEST(testAddShardClickHouse,  retval);
     PERFORM_TEST(testRemoveShard,         retval);
     PERFORM_TEST(testDropCluster,         retval);
+    PERFORM_TEST(testDropClusterUninstallFirst, retval);
     PERFORM_TEST(testEditShard,           retval);
     PERFORM_TEST(testGetAlarmHistory,     retval);
     PERFORM_TEST(testAddShardRejectsNonClickHouseNodes, retval);
@@ -2405,9 +2416,9 @@ UtS9sRpcClient::testRemoveShard()
 }
 
 /**
- * This function tests that dropCluster() asks the controller to uninstall the
- * software only when --uninstall is given, and leaves the key out otherwise so
- * the controller keeps its own default.
+ * This function tests that dropCluster() creates the same remove_cluster job
+ * with and without --uninstall: the software is removed by a job of its own
+ * that runs before it, so the drop job never asks for it.
  */
 bool
 UtS9sRpcClient::testDropCluster()
@@ -2448,13 +2459,220 @@ UtS9sRpcClient::testDropCluster()
                 payload.valueByPath("/job/job_spec/command").toString(),
                 "remove_cluster");
         S9S_COMPARE(payload.valueByPath(JOB_DATA "clusterid"), 7);
-        S9S_VERIFY(
-                payload.valueByPath(JOB_DATA "enable_uninstall").isBoolean());
-        S9S_VERIFY(
-                payload.valueByPath(JOB_DATA "enable_uninstall").toBoolean());
+
+        S9sVariantMap jobData
+                = payload.valueByPath("/job/job_spec/job_data").toVariantMap();
+        S9S_VERIFY(jobData.contains("clusterid"));
+        S9S_VERIFY(!jobData.contains("enable_uninstall"));
     }
 
     options->m_options.clear();
+    return true;
+}
+
+/**
+ * \returns The commands of the jobs \a requests create and the operations of
+ *   the other requests, in the order they were sent, joined with spaces.
+ */
+static S9sString
+requestSequence(
+        const S9sVariantList &requests)
+{
+    S9sString retval;
+
+    for (uint idx = 0u; idx < requests.size(); ++idx)
+    {
+        S9sVariantMap request = requests[idx].toVariantMap();
+        S9sString     command;
+
+        command = request.valueByPath("/job/job_spec/command").toString();
+        if (!retval.empty())
+            retval += " ";
+
+        retval += command.empty() ? request["operation"].toString() : command;
+    }
+
+    return retval;
+}
+
+/**
+ * \returns A getJobInstance reply for job 42 in \a status.
+ */
+static S9sVariantMap
+jobReply(
+        const S9sString &status)
+{
+    S9sVariantMap reply;
+    S9sVariantMap job;
+
+    job["job_id"]           = 42;
+    job["status"]           = status;
+    reply["request_status"] = "Ok";
+    reply["job"]            = job;
+
+    return reply;
+}
+
+/**
+ * This function tests that "s9s cluster --drop --uninstall" first creates the
+ * uninstall_cluster_software job on the cluster, waits for it to end even
+ * without --wait, and creates the remove_cluster job only when the first job
+ * FINISHED. Any other outcome leaves the cluster managed and fails the
+ * command. Without --uninstall the drop is what it always was.
+ */
+bool
+UtS9sRpcClient::testDropClusterUninstallFirst()
+{
+    S9sOptions    *options = S9sOptions::instance();
+    S9sVariantMap  created = jobReply("DEFINED");
+
+    // Without --uninstall: only the drop job, nothing to wait for.
+    {
+        S9sRpcClientTester client;
+        S9sBusinessLogic   logic;
+
+        options->m_options.clear();
+        options->m_options["cluster_id"] = 7;
+        options->setExitStatus(S9sOptions::ExitOk);
+        client.setReplyFor("createJobInstance", created);
+        client.setReplyFor("getJobInstance", jobReply("FINISHED"));
+
+        logic.executeDropCluster(client, 7);
+        S9S_COMPARE(requestSequence(client.requests()), "remove_cluster");
+        S9S_COMPARE(options->exitStatus(), S9sOptions::ExitOk);
+    }
+
+    // The software is removed: the uninstall job runs on the cluster itself
+    // with no job data, the drop job follows once it FINISHED.
+    {
+        S9sRpcClientTester client;
+        S9sBusinessLogic   logic;
+        S9sVariantMap      first;
+
+        options->m_options.clear();
+        options->m_options["cluster_id"] = 7;
+        options->m_options["uninstall"]  = true;
+        options->setExitStatus(S9sOptions::ExitOk);
+        client.setReplyFor("createJobInstance", created);
+        client.setReplyFor("getJobInstance", jobReply("FINISHED"));
+
+        logic.executeDropCluster(client, 7);
+        S9S_COMPARE(
+                requestSequence(client.requests()),
+                "uninstall_cluster_software getJobInstance remove_cluster");
+
+        first = client.requests()[0].toVariantMap();
+        S9S_COMPARE(first["operation"].toString(), "createJobInstance");
+        S9S_COMPARE(first["cluster_id"], 7);
+        S9S_VERIFY(first.valueByPath("/job/job_spec/job_data")
+                .toVariantMap().empty());
+
+        S9S_COMPARE(
+                client.requests()[1].toVariantMap().at("job_id"), 42);
+        S9S_VERIFY(!client.lastPayload().valueByPath(
+                    JOB_DATA "enable_uninstall").isBoolean());
+        S9S_COMPARE(
+                client.lastPayload().valueByPath(JOB_DATA "clusterid"), 7);
+        S9S_COMPARE(options->exitStatus(), S9sOptions::ExitOk);
+    }
+
+    // A job that is still running is waited for, not taken for an end.
+    {
+        S9sRpcClientTester client;
+        S9sBusinessLogic   logic;
+
+        options->m_options.clear();
+        options->m_options["cluster_id"] = 7;
+        options->m_options["uninstall"]  = true;
+        options->setExitStatus(S9sOptions::ExitOk);
+        client.setReplyFor("createJobInstance", created);
+        client.setReplyFor("getJobInstance", jobReply("RUNNING"));
+        client.setOnRequest([&client](const S9sString &) {
+            if (client.nRequests("getJobInstance") == 2)
+                client.setCannedReply("getJobInstance", jobReply("FINISHED"));
+        });
+
+        logic.executeDropCluster(client, 7);
+        S9S_COMPARE(
+                requestSequence(client.requests()),
+                "uninstall_cluster_software getJobInstance getJobInstance "
+                "remove_cluster");
+    }
+
+    // With --wait both jobs are followed and the drop still waits for the
+    // first one to end.
+    {
+        S9sRpcClientTester client;
+        S9sBusinessLogic   logic;
+        S9sString          sequence;
+
+        options->m_options.clear();
+        options->m_options["cluster_id"] = 7;
+        options->m_options["uninstall"]  = true;
+        options->m_options["wait"]       = true;
+        options->setExitStatus(S9sOptions::ExitOk);
+        client.setReplyFor("createJobInstance", created);
+        client.setReplyFor("getJobInstance", jobReply("FINISHED"));
+
+        logic.executeDropCluster(client, 7);
+        sequence = requestSequence(client.requests());
+        S9S_VERIFY(sequence.startsWith(
+                    "uninstall_cluster_software getJobInstance"));
+        S9S_VERIFY(sequence.find("remove_cluster") != std::string::npos);
+        S9S_COMPARE(options->exitStatus(), S9sOptions::ExitOk);
+    }
+
+    // The first job FAILED or was ABORTED: no drop job, the command fails.
+    for (const char *status : { "FAILED", "ABORTED" })
+    {
+        S9sRpcClientTester client;
+        S9sBusinessLogic   logic;
+
+        options->m_options.clear();
+        options->m_options["cluster_id"] = 7;
+        options->m_options["uninstall"]  = true;
+        options->setExitStatus(S9sOptions::ExitOk);
+        client.setReplyFor("createJobInstance", created);
+        client.setReplyFor("getJobInstance", jobReply(status));
+
+        logic.executeDropCluster(client, 7);
+        S9S_COMPARE(
+                requestSequence(client.requests()),
+                "uninstall_cluster_software getJobInstance");
+        S9S_VERIFY(options->exitStatus() != S9sOptions::ExitOk);
+    }
+
+    // The controller rejects the first job, e.g. it does not know the
+    // command, or cannot be reached: no drop job, the command fails.
+    for (int rejected = 0; rejected < 2; ++rejected)
+    {
+        S9sRpcClientTester client;
+        S9sBusinessLogic   logic;
+        S9sVariantMap      refused;
+
+        options->m_options.clear();
+        options->m_options["cluster_id"] = 7;
+        options->m_options["uninstall"]  = true;
+        options->setExitStatus(S9sOptions::ExitOk);
+
+        refused["request_status"] = "InvalidRequest";
+        refused["error_string"]   = "Unknown command.";
+        if (rejected == 0)
+            client.setReplyFor("createJobInstance", refused);
+        else
+            client.setCannedFailure("createJobInstance", "Connection refused.");
+
+        client.setReplyFor("getJobInstance", jobReply("FINISHED"));
+
+        logic.executeDropCluster(client, 7);
+        S9S_COMPARE(
+                requestSequence(client.requests()),
+                "uninstall_cluster_software");
+        S9S_VERIFY(options->exitStatus() != S9sOptions::ExitOk);
+    }
+
+    options->m_options.clear();
+    options->setExitStatus(S9sOptions::ExitOk);
     return true;
 }
 
