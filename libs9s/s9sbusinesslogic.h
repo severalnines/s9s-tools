@@ -36,6 +36,10 @@ class S9sBusinessLogic
                 const int     jobId, 
                 S9sRpcClient &client);
 
+        void executeDropCluster(
+                S9sRpcClient &client,
+                const int     clusterId);
+
     protected:
         virtual void 
             maybeJobRegistered(

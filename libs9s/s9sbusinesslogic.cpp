@@ -261,8 +261,7 @@ S9sBusinessLogic::execute()
             maybeJobRegistered(client, clusterId, success);
         } else if (options->isDropRequested())
         {
-            success = client.dropCluster();
-            maybeJobRegistered(client, clusterId, success);
+            executeDropCluster(client, clusterId);
         } else if (options->isCreateAccountRequested())
         {
             success = client.createAccount();
@@ -1766,6 +1765,23 @@ S9sBusinessLogic::waitForJob(
     } else {
         waitForJobWithProgress(clusterId, jobId, client);
     }
+}
+
+/**
+ * \param client The client for the communication.
+ * \param clusterId The ID of the cluster to drop.
+ *
+ * Creates the job that drops the cluster and follows it as the command line
+ * options ask.
+ */
+void
+S9sBusinessLogic::executeDropCluster(
+        S9sRpcClient &client,
+        const int     clusterId)
+{
+    bool success = client.dropCluster();
+
+    maybeJobRegistered(client, clusterId, success);
 }
 
 void
