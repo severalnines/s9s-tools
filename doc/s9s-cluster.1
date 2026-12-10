@@ -462,12 +462,26 @@ s9s cluster \\
     --wait
 .fi
 
-The \fB\-\-uninstall\fR option removes the software from the nodes before the
-cluster is dropped. s9s first creates a job on the cluster that stops the search
-service on each node, removes the server package, and deletes the configuration
-folder and the node's data folder; of a data folder set at creation, only the
-contents the search engine owns are deleted. The job log lists every folder
-that was deleted and, for each host, whether the software was removed. Only
+The \fB\-\-uninstall\fR option deletes the database software, its
+configuration folder and its data folder from the nodes before the cluster is
+dropped. s9s first creates a job on the cluster that stops the search service
+on each node, removes the server package, and deletes the configuration folder
+and the node's data folder; of a data folder set at creation, only the
+contents the search engine owns are deleted.
+
+This deletes the data, so the controller asks for consent: without
+\fB\-\-force\fR it deletes nothing, the job lists for each node what would
+be deleted (the size of the data, the number of indices and of snapshots) and
+fails, and the cluster is not dropped. Repeat the command with
+\fB\-\-force\fR to delete it; \fB\-\-force\fR then also applies to the
+job that drops the cluster, as described above.
+
+A data folder that holds snapshots is never deleted, not even with
+\fB\-\-force\fR: the job reports that node as still installed and does not
+finish, and the cluster is not dropped.
+
+The job log lists every folder that was deleted and, for each host, whether
+the software was removed. Only
 when that job finished on every node does s9s create the job that drops the
 cluster. Otherwise the cluster is not dropped, s9s exits with an error and
 names the job to look at.
@@ -486,6 +500,7 @@ stay on the nodes.
 s9s cluster \\
     --drop \\
     --uninstall \\
+    --force \\
     --cluster-id=1 \\
     --wait
 .fi
