@@ -9021,8 +9021,9 @@ S9sRpcClient::dropCluster()
  *   reply is an error notification).
  *
  * Creates an "uninstall_cluster_software" job on the cluster that removes the
- * database software from every node of the cluster and leaves the cluster
- * managed.
+ * database software, its configuration folder and its data folder from every
+ * node of the cluster and leaves the cluster managed. The controller deletes
+ * nothing unless the job has the force option, which --force sets.
  */
 bool
 S9sRpcClient::uninstallClusterSoftware()
@@ -9033,6 +9034,13 @@ S9sRpcClient::uninstallClusterSoftware()
     S9sVariantMap jobSpec;
 
     jobSpec["command"] = "uninstall_cluster_software";
+    if (options->force())
+    {
+        S9sVariantMap jobData;
+
+        jobData["force"]    = true;
+        jobSpec["job_data"] = jobData;
+    }
 
     if (!options->title().empty())
         job["title"] = options->title();
