@@ -2444,6 +2444,7 @@ UtS9sRpcClient::testDropCluster()
                 = payload.valueByPath("/job/job_spec/job_data").toVariantMap();
         S9S_VERIFY(jobData.contains("clusterid"));
         S9S_VERIFY(!jobData.contains("enable_uninstall"));
+        S9S_VERIFY(!jobData.contains("force"));
     }
 
     {
@@ -2464,6 +2465,29 @@ UtS9sRpcClient::testDropCluster()
                 = payload.valueByPath("/job/job_spec/job_data").toVariantMap();
         S9S_VERIFY(jobData.contains("clusterid"));
         S9S_VERIFY(!jobData.contains("enable_uninstall"));
+    }
+
+    // The drop job carries --force as it always did (composeJobData()),
+    // whether or not --uninstall is given.
+    {
+        S9sRpcClientTester client;
+        options->m_options.clear();
+        options->m_options["cluster_id"] = 7;
+        options->m_options["uninstall"]  = true;
+        options->m_options["force"]      = true;
+
+        S9S_VERIFY(client.dropCluster());
+
+        S9sVariantMap payload = client.lastPayload();
+        S9S_COMPARE(
+                payload.valueByPath("/job/job_spec/command").toString(),
+                "remove_cluster");
+
+        S9sVariantMap jobData
+                = payload.valueByPath("/job/job_spec/job_data").toVariantMap();
+        S9S_VERIFY(jobData.contains("clusterid"));
+        S9S_VERIFY(jobData["force"].isBoolean());
+        S9S_VERIFY(jobData["force"].toBoolean());
     }
 
     options->m_options.clear();
@@ -2571,6 +2595,44 @@ UtS9sRpcClient::testDropClusterUninstallFirst()
                             .valueByPath(JOB_DATA "enable_uninstall")
                             .isBoolean());
         S9S_COMPARE(client.lastPayload().valueByPath(JOB_DATA "clusterid"), 7);
+        S9S_COMPARE(options->exitStatus(), S9sOptions::ExitOk);
+    }
+
+    // --force reaches the uninstall job as its force option, the consent the
+    // controller needs before it deletes anything; the drop job carries it as
+    // it always did.
+    {
+        S9sRpcClientTester client;
+        S9sBusinessLogic   logic;
+        S9sVariantMap      first;
+        S9sVariantMap      dropJobData;
+
+        options->m_options.clear();
+        options->m_options["cluster_id"] = 7;
+        options->m_options["uninstall"]  = true;
+        options->m_options["force"]      = true;
+        options->setExitStatus(S9sOptions::ExitOk);
+        client.setReplyFor("createJobInstance", created);
+        client.setReplyFor("getJobInstance", jobReply("FINISHED"));
+
+        logic.executeDropCluster(client, 7);
+        S9S_COMPARE(
+                requestSequence(client.requests()),
+                "uninstall_cluster_software getJobInstance remove_cluster");
+
+        first = client.requests()[0].toVariantMap();
+        S9S_COMPARE(
+                first.valueByPath("/job/job_spec/command").toString(),
+                "uninstall_cluster_software");
+        S9S_VERIFY(first.valueByPath(JOB_DATA "force").isBoolean());
+        S9S_VERIFY(first.valueByPath(JOB_DATA "force").toBoolean());
+        S9S_COMPARE(first["cluster_id"], 7);
+
+        dropJobData = client.lastPayload()
+                              .valueByPath("/job/job_spec/job_data")
+                              .toVariantMap();
+        S9S_VERIFY(dropJobData.contains("clusterid"));
+        S9S_VERIFY(dropJobData["force"].toBoolean());
         S9S_COMPARE(options->exitStatus(), S9sOptions::ExitOk);
     }
 
