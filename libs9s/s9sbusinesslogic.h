@@ -110,8 +110,6 @@ class S9sBusinessLogic
         void executeLogList(S9sRpcClient &client);
         void executeJobLog(S9sRpcClient &client);
 
-        void executeDropCluster(S9sRpcClient &client);
-
         void executeMaintenanceCreate(S9sRpcClient &client);
         void executeMaintenanceList(S9sRpcClient &client);
         void executeMetaTypeList(S9sRpcClient &client);
