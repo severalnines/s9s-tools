@@ -495,6 +495,26 @@ cluster; with \fB\-\-wait\fR or \fB\-\-log\fR both jobs are followed.
 Without \fB\-\-uninstall\fR the software, the configuration and the data
 stay on the nodes.
 
+With \fB\-\-uninstall\fR the cluster must be named with
+\fB\-\-cluster\-id\fR, so that both jobs reach the same cluster;
+\fB\-\-cluster\-name\fR, \fB\-\-schedule\fR and \fB\-\-recurrence\fR are
+refused before any job is created (exit status 6). An explicit
+\fB\-\-timeout\fR is passed to both jobs. With \fB\-\-batch\fR only the ID of the job that drops the
+cluster is printed.
+
+The exit status is 1 when the first job did not finish or, with
+\fB\-\-wait\fR, when the job that drops the cluster failed; the status of
+the controller's refusal (2, 3 or 4) when a job could not be created; 2,
+or the status of the failed request, when s9s could not read how the first
+job ended. In that last case the error names the job: look at it with
+\fBs9s job \-\-log \-\-job\-id=\fR\fIID\fR before doing anything else.
+
+If s9s is interrupted or loses the controller while it waits for the first
+job, that job keeps running on the controller and nothing drops the
+cluster. Look at the job with \fBs9s job \-\-log \-\-job\-id=\fR\fIID\fR;
+once it has finished, run \fBs9s cluster \-\-drop \-\-cluster\-id=\fR\fIN\fR
+(without \fB\-\-uninstall\fR) to drop the cluster.
+
 .B EXAMPLE
 .nf
 s9s cluster \\

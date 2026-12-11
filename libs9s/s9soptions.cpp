@@ -9258,7 +9258,9 @@ S9sOptions::printHelpCluster()
 "                             without --wait.\n"
 "                             Other cluster types, and controllers without\n"
 "                             this support, fail or reject the first job, and\n"
-"                             nothing is dropped.\n"
+"                             nothing is dropped. With --drop it needs\n"
+"                             --cluster-id and refuses --cluster-name,\n"
+"                             --schedule and --recurrence.\n"
 
 "\n"
 " Options for cluster creation\n"
