@@ -1773,66 +1773,18 @@ S9sBusinessLogic::waitForJob(
  *
  * Creates the job that drops the cluster and follows it as the command line
  * options ask. With --uninstall a job removing the software from the nodes
- * runs first, and the cluster is dropped only if that job FINISHED: this waits
- * for it to end even without --wait.
+ * runs first, see uninstallThenDropCluster().
  */
 void
 S9sBusinessLogic::executeDropCluster(S9sRpcClient &client, const int clusterId)
 {
     S9sOptions *options = S9sOptions::instance();
-    S9sRpcReply created;
     bool        success;
 
     if (options->uninstall())
     {
-        // The drop job takes its cluster only from an explicit --cluster-id,
-        // the uninstall job also from --cluster-name or the default cluster
-        // of the configuration: anything else could delete the software of
-        // one cluster and then fail to drop it, or drop another one.
-        if (!options->hasClusterIdOption() || options->hasClusterNameOption())
-        {
-            PRINT_ERROR(
-                    "The --drop --uninstall options need the --cluster-id "
-                    "option and do not take --cluster-name.");
-
-            options->setExitStatus(S9sOptions::BadOptions);
-            return;
-        }
-
-        // A scheduled or repeating uninstall job ends after this program has
-        // stopped waiting for it, so no drop job would follow it.
-        if (!options->schedule().empty() || !options->recurrence().empty())
-        {
-            PRINT_ERROR(
-                    "The --drop --uninstall options can not be used with "
-                    "--schedule or --recurrence.");
-
-            options->setExitStatus(S9sOptions::BadOptions);
-            return;
-        }
-
-        success = client.uninstallClusterSoftware();
-        created = client.reply();
-        maybeJobRegistered(client, clusterId, success);
-
-        if (!success || !created.isOk())
-        {
-            PRINT_ERROR("Cluster %d was not dropped.", clusterId);
-            options->setExitStatus(S9sOptions::Failed);
-            return;
-        }
-
-        if (jobEndStatus(created.jobId(), client) != "FINISHED")
-        {
-            PRINT_ERROR(
-                    "The software was not removed from all nodes of cluster "
-                    "%d; the cluster was not dropped. See job %d.",
-                    clusterId,
-                    created.jobId());
-
-            options->setExitStatus(S9sOptions::JobFailed);
-            return;
-        }
+        uninstallThenDropCluster(client, clusterId);
+        return;
     }
 
     success = client.dropCluster();
@@ -1840,12 +1792,194 @@ S9sBusinessLogic::executeDropCluster(S9sRpcClient &client, const int clusterId)
 }
 
 /**
+ * \returns The status of the job in \a reply if the reply is Ok and the job
+ *   ended (FINISHED, FAILED or ABORTED), an empty string otherwise.
+ */
+static S9sString
+jobEndStatusOf(const S9sRpcReply &reply)
+{
+    S9sVariantMap job;
+    S9sString     status;
+
+    if (!reply.isOk() || !reply.contains("job"))
+        return S9sString();
+
+    job    = reply.at("job").toVariantMap();
+    status = job["status"].toString();
+    if (status == "FINISHED" || status == "FAILED" || status == "ABORTED")
+        return status;
+
+    return S9sString();
+}
+
+/**
+ * \param client The client for the communication.
+ * \param clusterId The ID of the cluster to drop, given with --cluster-id.
+ *
+ * Runs "s9s cluster --drop --uninstall": creates the job removing the software
+ * from the nodes of the cluster, waits for it to end even without --wait, and
+ * creates the job dropping the cluster only if the first one FINISHED. Both
+ * jobs are followed as the command line options ask; in batch mode only the
+ * ID of the drop job is printed, as with a plain --drop.
+ *
+ * Exit status: 1 if the first job did not finish or, with --wait, the drop job
+ * failed; the status the controller's refusal maps to (2, 3 or 4) if a job was
+ * not created; 2, or the status of the failed request, if the end of the
+ * first job could not be read. In none of these cases is the cluster dropped
+ * after a first job that was not seen FINISHED.
+ */
+void
+S9sBusinessLogic::uninstallThenDropCluster(
+        S9sRpcClient &client, const int clusterId)
+{
+    S9sOptions *options = S9sOptions::instance();
+    bool follow     = options->isWaitRequested() || options->isLogRequested();
+    int  exitStatus = options->exitStatus();
+    S9sRpcReply created;
+    S9sString   status;
+    int         jobId;
+    bool        success;
+
+    // The drop job takes its cluster only from an explicit --cluster-id,
+    // the uninstall job also from --cluster-name or the default cluster
+    // of the configuration: anything else could delete the software of
+    // one cluster and then fail to drop it, or drop another one.
+    if (!options->hasClusterIdOption() || options->hasClusterNameOption())
+    {
+        PRINT_ERROR(
+                "The --drop --uninstall options need the --cluster-id "
+                "option and do not take --cluster-name.");
+
+        options->setExitStatus(S9sOptions::BadOptions);
+        return;
+    }
+
+    // A scheduled or repeating uninstall job ends after this program has
+    // stopped waiting for it, so no drop job would follow it.
+    if (!options->schedule().empty() || !options->recurrence().empty())
+    {
+        PRINT_ERROR(
+                "The --drop --uninstall options can not be used with "
+                "--schedule or --recurrence.");
+
+        options->setExitStatus(S9sOptions::BadOptions);
+        return;
+    }
+
+    success = client.uninstallClusterSoftware();
+    created = client.reply();
+    jobId   = created.jobId();
+
+    if (!success || !created.isOk() || jobId <= 0)
+    {
+        // Prints the error and sets the exit status the refusal maps to.
+        if (!success || !created.isOk())
+            maybeJobRegistered(client, clusterId, success);
+        else
+            PRINT_ERROR("The controller did not return the ID of the job.");
+
+        if (options->exitStatus() == S9sOptions::ExitOk)
+            options->setExitStatus(S9sOptions::Failed);
+
+        PRINT_ERROR("Cluster %d was not dropped.", clusterId);
+        return;
+    }
+
+    // The status the waiter saw last is the end of the job; it is not
+    // read again, as a lookup failing now would hide an end already seen.
+    if (follow)
+    {
+        waitForJob(clusterId, jobId, client);
+        status = jobEndStatusOf(client.reply());
+    }
+    else if (!options->isBatchRequested())
+    {
+        created.printJobStarted();
+        if (!options->isJsonRequested())
+        {
+            printf("Waiting for job %d to end; cluster %d is dropped only "
+                   "if it finishes.\n",
+                   jobId,
+                   clusterId);
+
+            fflush(stdout);
+        }
+    }
+
+    if (status.empty())
+        status = jobEndStatus(jobId, client);
+
+    if (status.empty())
+    {
+        PRINT_ERROR(
+                "Could not read the state of job %d removing the software "
+                "from cluster %d; the cluster was not dropped.",
+                jobId,
+                clusterId);
+
+        if (options->exitStatus() == S9sOptions::ExitOk)
+            options->setExitStatus(S9sOptions::Failed);
+
+        return;
+    }
+
+    if (status != "FINISHED")
+    {
+        PRINT_ERROR(
+                "The software was not removed from all nodes of cluster "
+                "%d; the cluster was not dropped. See job %d.",
+                clusterId,
+                jobId);
+
+        options->setExitStatus(S9sOptions::JobFailed);
+        return;
+    }
+
+    // A request that failed before the job was seen FINISHED, and was
+    // retried, does not fail the command.
+    options->setExitStatus(static_cast<S9sOptions::ExitCodes>(exitStatus));
+
+    success = client.dropCluster();
+    created = client.reply();
+
+    if (!success || !created.isOk())
+    {
+        maybeJobRegistered(client, clusterId, success);
+        if (options->exitStatus() == S9sOptions::ExitOk)
+            options->setExitStatus(S9sOptions::Failed);
+
+        PRINT_ERROR(
+                "The software was removed from the nodes of cluster %d, but "
+                "the cluster was not dropped. Run 's9s cluster --drop "
+                "--cluster-id=%d' to drop it.",
+                clusterId,
+                clusterId);
+
+        return;
+    }
+
+    if (follow)
+    {
+        waitForJob(clusterId, created.jobId(), client);
+        status = jobEndStatusOf(client.reply());
+        if (status == "FAILED" || status == "ABORTED")
+            options->setExitStatus(S9sOptions::JobFailed);
+    }
+    else
+    {
+        created.printJobStarted();
+    }
+}
+
+/**
  * \param jobId The ID of the job to wait for.
  * \param client The client for the communication.
  * \returns The status the job ended in (FINISHED, FAILED or ABORTED), or an
- *   empty string if the controller could not tell.
+ *   empty string if its state could not be read.
  *
- * Waits for the job to end without printing anything.
+ * Waits for the job to end without printing anything. A reply without the
+ * job's status counts as a failed request, and the wait gives up after the
+ * fourth failed request in a row.
  */
 S9sString
 S9sBusinessLogic::jobEndStatus(const int jobId, S9sRpcClient &client)
@@ -1853,32 +1987,30 @@ S9sBusinessLogic::jobEndStatus(const int jobId, S9sRpcClient &client)
     S9sRpcReply   reply;
     S9sVariantMap job;
     S9sString     status;
+    bool          success;
     int           nFailures = 0;
 
     for (;;)
     {
-        if (client.getJobInstanceForWait(jobId) && client.reply().isOk())
+        success = client.getJobInstanceForWait(jobId) && client.reply().isOk();
+        if (success)
         {
-            reply  = client.reply();
+            reply = client.reply();
+            if (!jobEndStatusOf(reply).empty())
+                return jobEndStatusOf(reply);
+
             job    = reply["job"].toVariantMap();
             status = job["status"].toString();
-            if (status == "FINISHED" || status == "FAILED"
-                || status == "ABORTED")
-            {
-                return status;
-            }
-
-            nFailures = 0;
         }
-        else if (client.reply().isAuthRequired())
-        {
-            if (++nFailures > 3 || !client.authenticate())
-                return S9sString();
-        }
-        else if (++nFailures > 3)
+        else if (client.reply().isAuthRequired() && !client.authenticate())
         {
             return S9sString();
         }
+
+        if (success && !status.empty())
+            nFailures = 0;
+        else if (++nFailures > 3)
+            return S9sString();
 
         sleep(1);
     }

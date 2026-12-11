@@ -66,6 +66,9 @@ class S9sBusinessLogic
                 const int     jobId,
                 S9sRpcClient &client);
 
+        void
+        uninstallThenDropCluster(S9sRpcClient &client, const int clusterId);
+
         S9sString jobEndStatus(const int jobId, S9sRpcClient &client);
 
         void executeUserList(S9sRpcClient &client);

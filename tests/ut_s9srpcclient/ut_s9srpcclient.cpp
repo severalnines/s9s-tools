@@ -3145,7 +3145,12 @@ UtS9sRpcClient::testDropClusterUninstallOutcome()
                     "getJobInstance getJobInstance getJobInstance");
         }
 
-        S9S_COMPARE(options->exitStatus(), S9sOptions::Failed);
+        // The failed login sets its own exit status (no key is configured
+        // here); the other failed reads leave the generic failure.
+        S9S_COMPARE(
+                options->exitStatus(),
+                S9sString(poll) == "AUTH" ? S9sOptions::BadOptions
+                                          : S9sOptions::Failed);
         S9S_VERIFY(err.contains("Could not read the state of job 42"));
         S9S_VERIFY(!err.contains("was not removed"));
     }
