@@ -27,6 +27,9 @@
 
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
+#include <map>
+#include <vector>
 #include <unistd.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -253,6 +256,10 @@ UtS9sRpcClient::runTest(
     PERFORM_TEST(testRemoveShard,         retval);
     PERFORM_TEST(testDropCluster,         retval);
     PERFORM_TEST(testDropClusterUninstallFirst, retval);
+    PERFORM_TEST(testDropClusterUninstallRefused, retval);
+    PERFORM_TEST(testDropClusterPlainUnchanged, retval);
+    PERFORM_TEST(testDropClusterUninstallOutcome, retval);
+    PERFORM_TEST(testDropClusterUninstallTimeout, retval);
     PERFORM_TEST(testEditShard,           retval);
     PERFORM_TEST(testGetAlarmHistory,     retval);
     PERFORM_TEST(testAddShardRejectsNonClickHouseNodes, retval);
@@ -2519,15 +2526,15 @@ requestSequence(const S9sVariantList &requests)
 }
 
 /**
- * \returns A getJobInstance reply for job 42 in \a status.
+ * \returns A getJobInstance reply for job \a jobId in \a status.
  */
 static S9sVariantMap
-jobReply(const S9sString &status)
+jobReply(const S9sString &status, const int jobId = 42)
 {
     S9sVariantMap reply;
     S9sVariantMap job;
 
-    job["job_id"]           = 42;
+    job["job_id"]           = jobId;
     job["status"]           = status;
     reply["request_status"] = "Ok";
     reply["job"]            = job;
@@ -2703,7 +2710,7 @@ UtS9sRpcClient::testDropClusterUninstallFirst()
         S9S_COMPARE(
                 requestSequence(client.requests()),
                 "uninstall_cluster_software getJobInstance");
-        S9S_VERIFY(options->exitStatus() != S9sOptions::ExitOk);
+        S9S_COMPARE(options->exitStatus(), S9sOptions::JobFailed);
     }
 
     // The controller rejects the first job, e.g. it does not know the
@@ -2732,7 +2739,633 @@ UtS9sRpcClient::testDropClusterUninstallFirst()
         S9S_COMPARE(
                 requestSequence(client.requests()),
                 "uninstall_cluster_software");
-        S9S_VERIFY(options->exitStatus() != S9sOptions::ExitOk);
+        S9S_COMPARE(options->exitStatus(), S9sOptions::Failed);
+    }
+
+    options->m_options.clear();
+    options->setExitStatus(S9sOptions::ExitOk);
+    return true;
+}
+
+/**
+ * \returns Everything written to \a file, which is closed.
+ */
+static S9sString
+contentOf(FILE *file)
+{
+    S9sString retval;
+    char      buffer[1024];
+
+    ::rewind(file);
+    while (::fgets(buffer, sizeof(buffer), file) != NULL)
+        retval += buffer;
+
+    ::fclose(file);
+    return retval;
+}
+
+/**
+ * Runs S9sBusinessLogic::executeDropCluster() for \a clusterId and returns
+ * what it printed on the standard output in \a out and on the standard error
+ * in \a err.
+ */
+static void
+executeDropClusterPrinting(
+        S9sRpcClientTester &client,
+        const int           clusterId,
+        S9sString          &out,
+        S9sString          &err)
+{
+    S9sBusinessLogic logic;
+    FILE            *outFile = ::tmpfile();
+    FILE            *errFile = ::tmpfile();
+    int              savedStdout;
+    int              savedStderr;
+
+    ::fflush(stdout);
+    ::fflush(stderr);
+    savedStdout = ::dup(STDOUT_FILENO);
+    savedStderr = ::dup(STDERR_FILENO);
+    ::dup2(::fileno(outFile), STDOUT_FILENO);
+    ::dup2(::fileno(errFile), STDERR_FILENO);
+
+    logic.executeDropCluster(client, clusterId);
+
+    ::fflush(stdout);
+    ::fflush(stderr);
+    ::dup2(savedStdout, STDOUT_FILENO);
+    ::dup2(savedStderr, STDERR_FILENO);
+    ::close(savedStdout);
+    ::close(savedStderr);
+
+    out = contentOf(outFile);
+    err = contentOf(errFile);
+}
+
+/**
+ * A controller for the drop tests that tells the jobs apart: the first job
+ * created gets ID 42, the second 43, and every getJobInstance for a job gets
+ * the next status listed for that job in statuses, the last one repeating.
+ * Besides the job statuses a listed status can be "ERROR" (a reply with an
+ * error), "CONNERR" (an error reply after which the exit status is the one a
+ * failed connection sets, as S9sRpcClient::doExecuteRequest() does), "AUTH"
+ * (the session expired) or "NOJOB" (an Ok reply without the job). A job with
+ * no status listed is not known to the controller. The job created as number
+ * refusedCreate (counted from 0) is refused for lack of access.
+ */
+class FakeJobController
+{
+    public:
+        explicit FakeJobController(S9sRpcClientTester &client)
+            : refusedCreate(-1)
+            , m_client(client)
+            , m_nCreated(0)
+        {
+            m_client.setOnRequest([this](const S9sString &) { answer(); });
+        }
+
+        std::map<int, std::vector<S9sString>> statuses;
+        int                                   refusedCreate;
+
+    private:
+        void answer()
+        {
+            S9sVariantMap request   = m_client.lastPayload();
+            S9sString     operation = request["operation"].toString();
+            S9sVariantMap reply;
+            S9sString     status;
+            int           jobId;
+
+            if (operation == "createJobInstance")
+            {
+                if (m_nCreated == refusedCreate)
+                {
+                    reply["request_status"] = "AccessDenied";
+                    reply["error_string"]   = "Access denied.";
+                    m_client.setCannedReply(operation, reply);
+                    ++m_nCreated;
+                    return;
+                }
+
+                m_client.setCannedReply(
+                        operation,
+                        jobReply("DEFINED", 42 + m_nCreated++));
+
+                return;
+            }
+
+            if (operation != "getJobInstance")
+                return;
+
+            jobId = request["job_id"].toInt();
+            if (statuses[jobId].empty())
+            {
+                reply["request_status"] = "ObjectNotFound";
+                m_client.setCannedReply(operation, reply);
+                return;
+            }
+
+            status = statuses[jobId][std::min(
+                    m_nPolls[jobId]++,
+                    (int)statuses[jobId].size() - 1)];
+
+            if (status == "ERROR" || status == "CONNERR")
+            {
+                reply["request_status"] = "UnknownError";
+                reply["error_string"]   = "Connection lost.";
+                if (status == "CONNERR")
+                    S9sOptions::instance()->setExitStatus(
+                            S9sOptions::ConnectionError);
+            }
+            else if (status == "AUTH")
+            {
+                reply["request_status"] = "AuthRequired";
+            }
+            else if (status == "NOJOB")
+            {
+                reply["request_status"] = "Ok";
+            }
+            else
+            {
+                reply = jobReply(status, jobId);
+            }
+
+            m_client.setCannedReply(operation, reply);
+        }
+
+        S9sRpcClientTester &m_client;
+        int                 m_nCreated;
+        std::map<int, int>  m_nPolls;
+};
+
+/**
+ * \returns The number of getJobInstance requests for \a jobId in \a requests
+ *   sent after the first request creating a job with \a command.
+ */
+static int
+pollsAfter(
+        const S9sVariantList &requests,
+        const S9sString      &command,
+        const int             jobId)
+{
+    bool created = false;
+    int  retval  = 0;
+
+    for (uint idx = 0u; idx < requests.size(); ++idx)
+    {
+        S9sVariantMap request = requests[idx].toVariantMap();
+
+        if (request.valueByPath("/job/job_spec/command").toString() == command)
+            created = true;
+        else if (
+                created && request["operation"].toString() == "getJobInstance"
+                && request["job_id"].toInt() == jobId)
+            ++retval;
+    }
+
+    return retval;
+}
+
+/**
+ * Clears the options and sets those every "--drop --uninstall" test case
+ * shares: cluster 7, --uninstall, --force and a zero exit status.
+ */
+void
+UtS9sRpcClient::setDropUninstallOptions(S9sOptions *options)
+{
+    options->m_options.clear();
+    options->m_userConfig            = S9sConfigFile();
+    options->m_options["cluster_id"] = 7;
+    options->m_options["uninstall"]  = true;
+    options->m_options["force"]      = true;
+    options->setExitStatus(S9sOptions::ExitOk);
+}
+
+/**
+ * This function tests that "s9s cluster --drop --uninstall" refuses, before
+ * it sends any request, the options that would let the uninstall job and the
+ * drop job reach different clusters, or let the uninstall job run when no
+ * drop can follow it: no --cluster-id (a --cluster-name, or only a default
+ * cluster in the configuration), a --cluster-name next to --cluster-id,
+ * --schedule and --recurrence.
+ */
+bool
+UtS9sRpcClient::testDropClusterUninstallRefused()
+{
+    S9sOptions *options = S9sOptions::instance();
+
+    for (int variant = 0; variant < 5; ++variant)
+    {
+        S9sRpcClientTester client;
+        S9sString          out, err;
+        const char        *named = "--cluster-id";
+
+        setDropUninstallOptions(options);
+        client.setReplyFor("createJobInstance", jobReply("DEFINED"));
+        client.setReplyFor("getJobInstance", jobReply("FINISHED"));
+
+        switch (variant)
+        {
+        case 0:
+            options->m_options.erase("cluster_id");
+            options->m_options["cluster_name"] = "es1";
+            break;
+
+        case 1:
+            options->m_options.erase("cluster_id");
+            S9S_VERIFY(options->m_userConfig.parse("default_cluster_id = 3\n"));
+            S9S_COMPARE(options->clusterId(), 3);
+            break;
+
+        case 2:
+            options->m_options["cluster_name"] = "es1";
+            named                              = "--cluster-name";
+            break;
+
+        case 3:
+            options->m_options["schedule"] = "2026-12-12T03:00:00.000Z";
+            named                          = "--schedule";
+            break;
+
+        case 4:
+            options->m_options["recurrence"] = "0 3 * * *";
+            named                            = "--recurrence";
+            break;
+
+        default:
+            S9S_VERIFY(false);
+        }
+
+        executeDropClusterPrinting(client, options->clusterId(), out, err);
+        S9S_COMPARE(requestSequence(client.requests()), "");
+        S9S_COMPARE(options->exitStatus(), S9sOptions::BadOptions);
+        S9S_VERIFY(err.contains(named));
+    }
+
+    options->m_options.clear();
+    options->m_userConfig = S9sConfigFile();
+    options->setExitStatus(S9sOptions::ExitOk);
+    return true;
+}
+
+/**
+ * This function pins what a plain "s9s cluster --drop" does, so the checks
+ * and the bookkeeping of --uninstall do not reach it: it sends its job with
+ * only a --cluster-name, only a default cluster, or a --schedule, prints the
+ * job ID alone in batch mode, and keeps the exit status the controller's
+ * refusal maps to.
+ */
+bool
+UtS9sRpcClient::testDropClusterPlainUnchanged()
+{
+    S9sOptions *options = S9sOptions::instance();
+
+    for (int variant = 0; variant < 4; ++variant)
+    {
+        S9sRpcClientTester client;
+        S9sString          out, err;
+        S9sVariantMap      drop;
+
+        options->m_options.clear();
+        options->m_userConfig = S9sConfigFile();
+        options->setExitStatus(S9sOptions::ExitOk);
+        client.setReplyFor("createJobInstance", jobReply("DEFINED", 43));
+
+        switch (variant)
+        {
+        case 0:
+            options->m_options["cluster_name"] = "es1";
+            break;
+
+        case 1:
+            S9S_VERIFY(options->m_userConfig.parse("default_cluster_id = 3\n"));
+            break;
+
+        case 2:
+            options->m_options["cluster_id"] = 7;
+            options->m_options["schedule"]   = "2026-12-12T03:00:00.000Z";
+            break;
+
+        case 3:
+            options->m_options["cluster_id"] = 7;
+            options->m_options["batch"]      = true;
+            break;
+
+        default:
+            S9S_VERIFY(false);
+        }
+
+        executeDropClusterPrinting(client, options->clusterId(), out, err);
+        S9S_COMPARE(requestSequence(client.requests()), "remove_cluster");
+        S9S_COMPARE(options->exitStatus(), S9sOptions::ExitOk);
+
+        drop = client.lastPayload();
+        S9S_VERIFY(!drop.contains("cluster_id"));
+        if (variant == 0)
+        {
+            S9S_COMPARE(
+                    drop.valueByPath(JOB_DATA "cluster_name").toString(),
+                    "es1");
+            S9S_VERIFY(drop.valueByPath(JOB_DATA "clusterid").isInvalid());
+        }
+        else if (variant == 1)
+        {
+            S9S_VERIFY(drop.valueByPath(JOB_DATA "clusterid").isInvalid());
+        }
+        else if (variant == 2)
+        {
+            S9S_COMPARE(
+                    drop.valueByPath("/job/scheduled").toString(),
+                    "2026-12-12T03:00:00.000Z");
+        }
+        else
+        {
+            S9S_COMPARE(out, "43\n");
+        }
+    }
+
+    // The controller refuses the drop: the exit status names why.
+    {
+        S9sRpcClientTester client;
+        S9sString          out, err;
+        S9sVariantMap      denied;
+
+        options->m_options.clear();
+        options->m_options["cluster_id"] = 7;
+        options->setExitStatus(S9sOptions::ExitOk);
+        denied["request_status"] = "AccessDenied";
+        denied["error_string"]   = "Access denied.";
+        client.setReplyFor("createJobInstance", denied);
+
+        executeDropClusterPrinting(client, 7, out, err);
+        S9S_COMPARE(requestSequence(client.requests()), "remove_cluster");
+        S9S_COMPARE(options->exitStatus(), S9sOptions::AccessDenied);
+    }
+
+    options->m_options.clear();
+    options->m_userConfig = S9sConfigFile();
+    options->setExitStatus(S9sOptions::ExitOk);
+    return true;
+}
+
+/**
+ * This function tests how "s9s cluster --drop --uninstall" follows its two
+ * jobs and what it reports: the uninstall job (ID 42) and the drop job (ID
+ * 43) are told apart, an unknown outcome of the first is not reported as a
+ * failure of it, an error the program recovered from does not fail the
+ * command, the controller's reason for refusing a job keeps its exit status,
+ * batch mode prints only the drop job's ID, and with --wait the drop job's
+ * own end sets the exit status.
+ */
+bool
+UtS9sRpcClient::testDropClusterUninstallOutcome()
+{
+    S9sOptions *options = S9sOptions::instance();
+
+    // The state of the uninstall job can not be read: the replies are
+    // errors, carry no job, or ask for a login that fails. Nothing is dropped
+    // and the outcome is reported as unknown, not as a failed job.
+    for (const char *poll : { "ERROR", "NOJOB", "AUTH" })
+    {
+        S9sRpcClientTester client;
+        FakeJobController  controller(client);
+        S9sString          out, err, sequence;
+
+        setDropUninstallOptions(options);
+        controller.statuses[42] = { poll, poll, poll, poll, "FINISHED" };
+
+        executeDropClusterPrinting(client, 7, out, err);
+        sequence = requestSequence(client.requests());
+        S9S_VERIFY(sequence.find("remove_cluster") == std::string::npos);
+        if (S9sString(poll) != "AUTH")
+        {
+            S9S_COMPARE(
+                    sequence,
+                    "uninstall_cluster_software getJobInstance "
+                    "getJobInstance getJobInstance getJobInstance");
+        }
+
+        S9S_COMPARE(options->exitStatus(), S9sOptions::Failed);
+        S9S_VERIFY(err.contains("Could not read the state of job 42"));
+        S9S_VERIFY(!err.contains("was not removed"));
+    }
+
+    // A poll fails, the next one sees the job FINISHED: the cluster is
+    // dropped and the failed poll leaves no trace in the exit status.
+    {
+        S9sRpcClientTester client;
+        FakeJobController  controller(client);
+        S9sString          out, err;
+
+        setDropUninstallOptions(options);
+        controller.statuses[42] = { "CONNERR", "FINISHED" };
+
+        executeDropClusterPrinting(client, 7, out, err);
+        S9S_COMPARE(
+                requestSequence(client.requests()),
+                "uninstall_cluster_software getJobInstance getJobInstance "
+                "remove_cluster");
+        S9S_COMPARE(options->exitStatus(), S9sOptions::ExitOk);
+    }
+
+    // The controller refuses the uninstall job: the exit status says why, as
+    // for any other job, and a reply without a job ID is a refusal too.
+    for (int variant = 0; variant < 4; ++variant)
+    {
+        S9sRpcClientTester    client;
+        S9sString             out, err;
+        S9sVariantMap         refused;
+        S9sOptions::ExitCodes expected;
+
+        setDropUninstallOptions(options);
+        switch (variant)
+        {
+        case 0:
+            refused["request_status"] = "InvalidRequest";
+            expected                  = S9sOptions::Failed;
+            break;
+
+        case 1:
+            refused["request_status"] = "AccessDenied";
+            expected                  = S9sOptions::AccessDenied;
+            break;
+
+        case 2:
+            refused["request_status"] = "ClusterNotFound";
+            expected                  = S9sOptions::NotFound;
+            break;
+
+        case 3:
+            refused["request_status"] = "Ok";
+            expected                  = S9sOptions::Failed;
+            break;
+
+        default:
+            S9S_VERIFY(false);
+            expected = S9sOptions::ExitOk;
+        }
+
+        client.setReplyFor("createJobInstance", refused);
+        client.setReplyFor("getJobInstance", jobReply("FINISHED"));
+
+        executeDropClusterPrinting(client, 7, out, err);
+        S9S_COMPARE(
+                requestSequence(client.requests()),
+                "uninstall_cluster_software");
+        S9S_COMPARE(options->exitStatus(), expected);
+        S9S_VERIFY(err.contains("Cluster 7 was not dropped."));
+    }
+
+    // Batch mode prints the ID of the job that drops the cluster, and only
+    // that, as a plain --drop does.
+    {
+        S9sRpcClientTester client;
+        FakeJobController  controller(client);
+        S9sString          out, err;
+
+        setDropUninstallOptions(options);
+        options->m_options["batch"] = true;
+        controller.statuses[42]     = { "FINISHED" };
+
+        executeDropClusterPrinting(client, 7, out, err);
+        S9S_COMPARE(
+                requestSequence(client.requests()),
+                "uninstall_cluster_software getJobInstance remove_cluster");
+        S9S_COMPARE(out, "43\n");
+        S9S_COMPARE(options->exitStatus(), S9sOptions::ExitOk);
+    }
+
+    // Without --wait both jobs are named, and so is the wait between them.
+    {
+        S9sRpcClientTester client;
+        FakeJobController  controller(client);
+        S9sString          out, err;
+
+        setDropUninstallOptions(options);
+        controller.statuses[42] = { "FINISHED" };
+
+        executeDropClusterPrinting(client, 7, out, err);
+        S9S_VERIFY(out.contains("Job with ID 42 registered."));
+        S9S_VERIFY(out.contains("Waiting for job 42"));
+        S9S_VERIFY(out.contains("Job with ID 43 registered."));
+    }
+
+    // With --wait, the drop job is followed by its own ID and its end sets
+    // the exit status, with and without --print-json.
+    for (int json = 0; json < 2; ++json)
+    {
+        for (const char *dropStatus : { "FINISHED", "FAILED", "ABORTED" })
+        {
+            S9sRpcClientTester client;
+            FakeJobController  controller(client);
+            S9sString          out, err;
+
+            setDropUninstallOptions(options);
+            options->m_options["wait"] = true;
+            if (json)
+                options->m_options["print_json"] = true;
+
+            controller.statuses[42] = { "FINISHED" };
+            controller.statuses[43] = { dropStatus };
+
+            executeDropClusterPrinting(client, 7, out, err);
+            S9S_VERIFY(pollsAfter(client.requests(), "remove_cluster", 43) > 0);
+            S9S_COMPARE(
+                    options->exitStatus(),
+                    S9sString(dropStatus) == "FINISHED"
+                            ? S9sOptions::ExitOk
+                            : S9sOptions::JobFailed);
+        }
+    }
+
+    // With --wait the uninstall job was seen FINISHED; a lookup failing
+    // after that does not take it back.
+    for (int json = 0; json < 2; ++json)
+    {
+        S9sRpcClientTester client;
+        FakeJobController  controller(client);
+        S9sString          out, err;
+
+        setDropUninstallOptions(options);
+        options->m_options["wait"] = true;
+        if (json)
+            options->m_options["print_json"] = true;
+
+        controller.statuses[42] = { "FINISHED", "ERROR" };
+        controller.statuses[43] = { "FINISHED" };
+
+        executeDropClusterPrinting(client, 7, out, err);
+        S9S_VERIFY(
+                requestSequence(client.requests()).contains("remove_cluster"));
+        S9S_COMPARE(options->exitStatus(), S9sOptions::ExitOk);
+    }
+
+    // The software is gone but the drop job is refused: the command fails
+    // and says how to drop the cluster now.
+    {
+        S9sRpcClientTester client;
+        FakeJobController  controller(client);
+        S9sString          out, err;
+
+        setDropUninstallOptions(options);
+        controller.statuses[42]  = { "FINISHED" };
+        controller.refusedCreate = 1;
+
+        executeDropClusterPrinting(client, 7, out, err);
+        S9S_COMPARE(
+                requestSequence(client.requests()),
+                "uninstall_cluster_software getJobInstance remove_cluster");
+        S9S_COMPARE(options->exitStatus(), S9sOptions::AccessDenied);
+        S9S_VERIFY(err.contains("s9s cluster --drop --cluster-id=7"));
+    }
+
+    options->m_options.clear();
+    options->setExitStatus(S9sOptions::ExitOk);
+    return true;
+}
+
+/**
+ * This function tests that an explicit --timeout reaches both jobs of
+ * "s9s cluster --drop --uninstall", and neither job gets one without it.
+ */
+bool
+UtS9sRpcClient::testDropClusterUninstallTimeout()
+{
+    S9sOptions *options = S9sOptions::instance();
+
+    for (int withTimeout = 0; withTimeout < 2; ++withTimeout)
+    {
+        S9sRpcClientTester client;
+        FakeJobController  controller(client);
+        S9sString          out, err;
+        S9sVariantMap      first;
+
+        setDropUninstallOptions(options);
+        if (withTimeout)
+            options->m_options["timeout"] = 60;
+
+        controller.statuses[42] = { "FINISHED" };
+
+        executeDropClusterPrinting(client, 7, out, err);
+        S9S_COMPARE(
+                requestSequence(client.requests()),
+                "uninstall_cluster_software getJobInstance remove_cluster");
+
+        first = client.requests()[0].toVariantMap();
+        if (withTimeout)
+        {
+            S9S_COMPARE(first.valueByPath(JOB_DATA "timeout"), 60);
+            S9S_COMPARE(
+                    client.lastPayload().valueByPath(JOB_DATA "timeout"),
+                    60);
+        }
+        else
+        {
+            S9S_VERIFY(first.valueByPath(JOB_DATA "timeout").isInvalid());
+            S9S_VERIFY(client.lastPayload()
+                               .valueByPath(JOB_DATA "timeout")
+                               .isInvalid());
+        }
     }
 
     options->m_options.clear();

@@ -78,6 +78,10 @@ class UtS9sRpcClient : public S9sUnitTest
         bool testRemoveShard();
         bool testDropCluster();
         bool testDropClusterUninstallFirst();
+        bool testDropClusterUninstallRefused();
+        bool testDropClusterPlainUnchanged();
+        bool testDropClusterUninstallOutcome();
+        bool testDropClusterUninstallTimeout();
         bool testEditShard();
         bool testGetAlarmHistory();
         bool testAddShardRejectsNonClickHouseNodes();
@@ -169,6 +173,7 @@ class UtS9sRpcClient : public S9sUnitTest
     private:
         static void setControllerVersion(
                 S9sRpcClient &client, const S9sString &serverHeader);
+        static void setDropUninstallOptions(S9sOptions *options);
 };
 
 class S9sRpcClientTester : public S9sRpcClient
