@@ -260,6 +260,7 @@ UtS9sRpcClient::runTest(
     PERFORM_TEST(testDropClusterPlainUnchanged, retval);
     PERFORM_TEST(testDropClusterUninstallOutcome, retval);
     PERFORM_TEST(testDropClusterUninstallTimeout, retval);
+    PERFORM_TEST(testDropClusterUninstallUnreadableEnd, retval);
     PERFORM_TEST(testEditShard,           retval);
     PERFORM_TEST(testGetAlarmHistory,     retval);
     PERFORM_TEST(testAddShardRejectsNonClickHouseNodes, retval);
@@ -2947,14 +2948,15 @@ UtS9sRpcClient::setDropUninstallOptions(S9sOptions *options)
  * drop job reach different clusters, or let the uninstall job run when no
  * drop can follow it: no --cluster-id (a --cluster-name, or only a default
  * cluster in the configuration), a --cluster-name next to --cluster-id,
- * --schedule and --recurrence.
+ * --schedule, --recurrence and --dry (the uninstall job has no dry run, so it
+ * would delete the software while the drop job only pretends).
  */
 bool
 UtS9sRpcClient::testDropClusterUninstallRefused()
 {
     S9sOptions *options = S9sOptions::instance();
 
-    for (int variant = 0; variant < 5; ++variant)
+    for (int variant = 0; variant < 6; ++variant)
     {
         S9sRpcClientTester client;
         S9sString          out, err;
@@ -2992,6 +2994,11 @@ UtS9sRpcClient::testDropClusterUninstallRefused()
             named                            = "--recurrence";
             break;
 
+        case 5:
+            options->m_options["dry"] = true;
+            named                     = "--dry";
+            break;
+
         default:
             S9S_VERIFY(false);
         }
@@ -3000,6 +3007,7 @@ UtS9sRpcClient::testDropClusterUninstallRefused()
         S9S_COMPARE(requestSequence(client.requests()), "");
         S9S_COMPARE(options->exitStatus(), S9sOptions::BadOptions);
         S9S_VERIFY(err.contains(named));
+        S9S_VERIFY(err.contains("--uninstall"));
     }
 
     options->m_options.clear();
@@ -3400,6 +3408,82 @@ UtS9sRpcClient::testDropClusterUninstallTimeout()
                                .valueByPath(JOB_DATA "timeout")
                                .isInvalid());
         }
+    }
+
+    options->m_options.clear();
+    options->setExitStatus(S9sOptions::ExitOk);
+    return true;
+}
+
+/**
+ * This function tests "s9s cluster --drop --uninstall" with --wait or --log
+ * when the end of a job can not be read because every poll fails: an unknown
+ * end of the drop job fails the command and names that job, keeping the exit
+ * status a failed connection set; an unknown end of the uninstall job drops
+ * nothing.
+ */
+bool
+UtS9sRpcClient::testDropClusterUninstallUnreadableEnd()
+{
+    S9sOptions *options = S9sOptions::instance();
+
+    // The drop job was created, but no poll of it succeeds.
+    for (const char *follow : { "wait", "log", "json" })
+    {
+        for (const char *poll : { "ERROR", "CONNERR" })
+        {
+            S9sRpcClientTester client;
+            FakeJobController  controller(client);
+            S9sString          out, err, mode(follow);
+            S9sVariantMap      failed;
+
+            setDropUninstallOptions(options);
+            options->m_options[mode == "log" ? "log" : "wait"] = true;
+            if (mode == "json")
+                options->m_options["print_json"] = true;
+
+            controller.statuses[42] = { "FINISHED" };
+            controller.statuses[43] = { poll };
+
+            // --log reads the job through its log; it can not be read either.
+            failed["request_status"] = "UnknownError";
+            failed["error_string"]   = "Connection lost.";
+            client.setReplyFor("getJobLog", failed);
+
+            executeDropClusterPrinting(client, 7, out, err);
+            S9S_VERIFY(
+                    requestSequence(client.requests())
+                            .contains("remove_cluster"));
+            S9S_COMPARE(
+                    options->exitStatus(),
+                    S9sString(poll) == "CONNERR" && mode != "log"
+                            ? S9sOptions::ConnectionError
+                            : S9sOptions::JobFailed);
+            S9S_VERIFY(err.contains("Could not read how job 43"));
+        }
+    }
+
+    // The uninstall job's end can not be read: nothing is dropped.
+    for (const char *follow : { "wait", "log" })
+    {
+        S9sRpcClientTester client;
+        FakeJobController  controller(client);
+        S9sString          out, err, sequence;
+        S9sVariantMap      failed;
+
+        setDropUninstallOptions(options);
+        options->m_options[follow] = true;
+        controller.statuses[42]    = { "ERROR" };
+
+        failed["request_status"] = "UnknownError";
+        failed["error_string"]   = "Connection lost.";
+        client.setReplyFor("getJobLog", failed);
+
+        executeDropClusterPrinting(client, 7, out, err);
+        sequence = requestSequence(client.requests());
+        S9S_VERIFY(sequence.find("remove_cluster") == std::string::npos);
+        S9S_COMPARE(options->exitStatus(), S9sOptions::Failed);
+        S9S_VERIFY(err.contains("Could not read the state of job 42"));
     }
 
     options->m_options.clear();

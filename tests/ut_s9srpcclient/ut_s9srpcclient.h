@@ -82,6 +82,7 @@ class UtS9sRpcClient : public S9sUnitTest
         bool testDropClusterPlainUnchanged();
         bool testDropClusterUninstallOutcome();
         bool testDropClusterUninstallTimeout();
+        bool testDropClusterUninstallUnreadableEnd();
         bool testEditShard();
         bool testGetAlarmHistory();
         bool testAddShardRejectsNonClickHouseNodes();

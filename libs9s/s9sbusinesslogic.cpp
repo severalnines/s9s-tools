@@ -1823,11 +1823,13 @@ jobEndStatusOf(const S9sRpcReply &reply)
  * --log, batch mode prints only the ID of the drop job and --print-json only
  * the reply registering it, as with a plain --drop.
  *
- * Exit status: 1 if the first job did not finish or, with --wait, the drop job
- * failed; the status the controller's refusal maps to (2, 3 or 4) if a job was
- * not created; 2, or the status of the failed request, if the end of the
- * first job could not be read. In none of these cases is the cluster dropped
- * after a first job that was not seen FINISHED.
+ * Exit status: 1 if the first job did not finish or, with --wait or --log,
+ * the drop job failed or its end could not be read (unless the failed read
+ * set a more specific status); the status the controller's refusal maps to
+ * (2, 3 or 4) if a job was not created; 2, or the status of the failed
+ * request, if the end of the first job could not be read. In none of these
+ * cases is the cluster dropped after a first job that was not seen FINISHED.
+ * Options refused before any job is created give 6.
  */
 void
 S9sBusinessLogic::uninstallThenDropCluster(
@@ -1862,6 +1864,18 @@ S9sBusinessLogic::uninstallThenDropCluster(
         PRINT_ERROR(
                 "The --drop --uninstall options can not be used with "
                 "--schedule or --recurrence.");
+
+        options->setExitStatus(S9sOptions::BadOptions);
+        return;
+    }
+
+    // The uninstall job has no dry run: it would delete the software while
+    // the drop job only pretends to drop the cluster.
+    if (options->dry())
+    {
+        PRINT_ERROR(
+                "The --drop --uninstall options can not be used with "
+                "--dry.");
 
         options->setExitStatus(S9sOptions::BadOptions);
         return;
@@ -1963,7 +1977,23 @@ S9sBusinessLogic::uninstallThenDropCluster(
         waitForJob(clusterId, created.jobId(), client);
         status = jobEndStatusOf(client.reply());
         if (status == "FAILED" || status == "ABORTED")
+        {
             options->setExitStatus(S9sOptions::JobFailed);
+        }
+        else if (status.empty())
+        {
+            // The waiter gave up: whether the cluster was dropped is not
+            // known, which must not read as success.
+            PRINT_ERROR(
+                    "Could not read how job %d dropping cluster %d ended; "
+                    "see 's9s job --log --job-id=%d'.",
+                    created.jobId(),
+                    clusterId,
+                    created.jobId());
+
+            if (options->exitStatus() == S9sOptions::ExitOk)
+                options->setExitStatus(S9sOptions::JobFailed);
+        }
     }
     else
     {

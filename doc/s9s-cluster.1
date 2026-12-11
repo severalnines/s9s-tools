@@ -498,14 +498,17 @@ stay on the nodes.
 With \fB\-\-uninstall\fR the cluster must be named with
 \fB\-\-cluster\-id\fR, so that both jobs reach the same cluster;
 \fB\-\-cluster\-name\fR, \fB\-\-schedule\fR and \fB\-\-recurrence\fR are
-refused before any job is created (exit status 6). An explicit
+refused before any job is created (exit status 6). So is \fB\-\-dry\fR:
+the job that removes the software has no dry run. An explicit
 \fB\-\-timeout\fR is passed to both jobs. Without \fB\-\-wait\fR and
 \fB\-\-log\fR, \fB\-\-batch\fR prints only the ID of the job that drops
 the cluster and \fB\-\-print\-json\fR only the reply registering it; if
 the first job does not finish, the error names it.
 
 The exit status is 1 when the first job did not finish or, with
-\fB\-\-wait\fR, when the job that drops the cluster failed; the status of
+\fB\-\-wait\fR or \fB\-\-log\fR, when the job that drops the cluster
+failed or s9s could not read how it ended (then the error names that job,
+and a failed connection keeps its own status); the status of
 the controller's refusal (2, 3 or 4) when a job could not be created; 2,
 or the status of the failed request, when s9s could not read how the first
 job ended. In that last case the error names the job: look at it with
