@@ -36,6 +36,8 @@ class S9sBusinessLogic
                 const int     jobId, 
                 S9sRpcClient &client);
 
+        void executeDropCluster(S9sRpcClient &client, const int clusterId);
+
     protected:
         virtual void 
             maybeJobRegistered(
@@ -63,6 +65,11 @@ class S9sBusinessLogic
         void maybePrintAllocatedClusterId(
                 const int     jobId,
                 S9sRpcClient &client);
+
+        void
+        uninstallThenDropCluster(S9sRpcClient &client, const int clusterId);
+
+        S9sString jobEndStatus(const int jobId, S9sRpcClient &client);
 
         void executeUserList(S9sRpcClient &client);
         void executeGroupList(S9sRpcClient &client);
@@ -102,8 +109,6 @@ class S9sBusinessLogic
         void executeJobStuckList(S9sRpcClient &client);
         void executeLogList(S9sRpcClient &client);
         void executeJobLog(S9sRpcClient &client);
-
-        void executeDropCluster(S9sRpcClient &client);
 
         void executeMaintenanceCreate(S9sRpcClient &client);
         void executeMaintenanceList(S9sRpcClient &client);
