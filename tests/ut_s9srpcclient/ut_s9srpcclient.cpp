@@ -3240,6 +3240,35 @@ UtS9sRpcClient::testDropClusterUninstallOutcome()
         S9S_COMPARE(options->exitStatus(), S9sOptions::ExitOk);
     }
 
+    // With --print-json the output is one JSON document, the reply that
+    // registered the drop job; when the uninstall job does not finish, there
+    // is no document and the error names that job.
+    for (const char *uninstallStatus : { "FAILED", "FINISHED" })
+    {
+        S9sRpcClientTester client;
+        FakeJobController  controller(client);
+        S9sString          out, err;
+        bool               finished;
+        int                nDocuments = 0;
+
+        setDropUninstallOptions(options);
+        options->m_options["print_json"] = true;
+        controller.statuses[42]          = { uninstallStatus };
+        finished = S9sString(uninstallStatus) == "FINISHED";
+
+        executeDropClusterPrinting(client, 7, out, err);
+        for (size_t at = out.find("request_status"); at != std::string::npos;
+             at        = out.find("request_status", at + 1))
+        {
+            ++nDocuments;
+        }
+
+        S9S_COMPARE(nDocuments, finished ? 1 : 0);
+        S9S_COMPARE(out.contains("43"), finished);
+        S9S_VERIFY(!out.contains("42"));
+        S9S_COMPARE(err.contains("See job 42."), !finished);
+    }
+
     // Without --wait both jobs are named, and so is the wait between them.
     {
         S9sRpcClientTester client;

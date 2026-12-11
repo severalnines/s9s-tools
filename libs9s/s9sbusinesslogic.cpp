@@ -1819,8 +1819,9 @@ jobEndStatusOf(const S9sRpcReply &reply)
  * Runs "s9s cluster --drop --uninstall": creates the job removing the software
  * from the nodes of the cluster, waits for it to end even without --wait, and
  * creates the job dropping the cluster only if the first one FINISHED. Both
- * jobs are followed as the command line options ask; in batch mode only the
- * ID of the drop job is printed, as with a plain --drop.
+ * jobs are followed as the command line options ask; without --wait and
+ * --log, batch mode prints only the ID of the drop job and --print-json only
+ * the reply registering it, as with a plain --drop.
  *
  * Exit status: 1 if the first job did not finish or, with --wait, the drop job
  * failed; the status the controller's refusal maps to (2, 3 or 4) if a job was
@@ -1892,18 +1893,17 @@ S9sBusinessLogic::uninstallThenDropCluster(
         waitForJob(clusterId, jobId, client);
         status = jobEndStatusOf(client.reply());
     }
-    else if (!options->isBatchRequested())
+    else if (!options->isBatchRequested() && !options->isJsonRequested())
     {
+        // Batch and JSON output carry only the drop job, as a script reads
+        // one ID or one document; the errors below name this job.
         created.printJobStarted();
-        if (!options->isJsonRequested())
-        {
-            printf("Waiting for job %d to end; cluster %d is dropped only "
-                   "if it finishes.\n",
-                   jobId,
-                   clusterId);
+        printf("Waiting for job %d to end; cluster %d is dropped only if it "
+               "finishes.\n",
+               jobId,
+               clusterId);
 
-            fflush(stdout);
-        }
+        fflush(stdout);
     }
 
     if (status.empty())
