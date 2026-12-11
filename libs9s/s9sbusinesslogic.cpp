@@ -1785,6 +1785,32 @@ S9sBusinessLogic::executeDropCluster(S9sRpcClient &client, const int clusterId)
 
     if (options->uninstall())
     {
+        // The drop job takes its cluster only from an explicit --cluster-id,
+        // the uninstall job also from --cluster-name or the default cluster
+        // of the configuration: anything else could delete the software of
+        // one cluster and then fail to drop it, or drop another one.
+        if (!options->hasClusterIdOption() || options->hasClusterNameOption())
+        {
+            PRINT_ERROR(
+                    "The --drop --uninstall options need the --cluster-id "
+                    "option and do not take --cluster-name.");
+
+            options->setExitStatus(S9sOptions::BadOptions);
+            return;
+        }
+
+        // A scheduled or repeating uninstall job ends after this program has
+        // stopped waiting for it, so no drop job would follow it.
+        if (!options->schedule().empty() || !options->recurrence().empty())
+        {
+            PRINT_ERROR(
+                    "The --drop --uninstall options can not be used with "
+                    "--schedule or --recurrence.");
+
+            options->setExitStatus(S9sOptions::BadOptions);
+            return;
+        }
+
         success = client.uninstallClusterSoftware();
         created = client.reply();
         maybeJobRegistered(client, clusterId, success);
