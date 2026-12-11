@@ -1824,12 +1824,12 @@ jobEndStatusOf(const S9sRpcReply &reply)
  * the reply registering it, as with a plain --drop.
  *
  * Exit status: 1 if the first job did not finish or, with --wait or --log,
- * the drop job failed or its end could not be read (unless the failed read
- * set a more specific status); the status the controller's refusal maps to
- * (2, 3 or 4) if a job was not created; 2, or the status of the failed
- * request, if the end of the first job could not be read. In none of these
- * cases is the cluster dropped after a first job that was not seen FINISHED.
- * Options refused before any job is created give 6.
+ * the drop job failed; the status the controller's refusal maps to (2, 3 or
+ * 4) if a job was not created; 2, or the status of the failed request, if the
+ * end of the first job or, with --wait or --log, of the drop job could not be
+ * read. In none of these cases is the cluster dropped after a first job
+ * that was not seen FINISHED. Options refused before any job is created
+ * give 6.
  */
 void
 S9sBusinessLogic::uninstallThenDropCluster(
@@ -1992,7 +1992,7 @@ S9sBusinessLogic::uninstallThenDropCluster(
                     created.jobId());
 
             if (options->exitStatus() == S9sOptions::ExitOk)
-                options->setExitStatus(S9sOptions::JobFailed);
+                options->setExitStatus(S9sOptions::Failed);
         }
     }
     else

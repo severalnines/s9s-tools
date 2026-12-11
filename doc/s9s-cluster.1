@@ -507,11 +507,11 @@ the first job does not finish, the error names it.
 
 The exit status is 1 when the first job did not finish or, with
 \fB\-\-wait\fR or \fB\-\-log\fR, when the job that drops the cluster
-failed or s9s could not read how it ended (then the error names that job,
-and a failed connection keeps its own status); the status of
-the controller's refusal (2, 3 or 4) when a job could not be created; 2,
-or the status of the failed request, when s9s could not read how the first
-job ended. In that last case the error names the job: look at it with
+failed; the status of the controller's refusal (2, 3 or 4) when a job could
+not be created; 2, or the status of the failed request, when s9s could not
+read how the first job or, with \fB\-\-wait\fR or \fB\-\-log\fR, the
+job that drops the cluster ended. In that last case the error names the
+job: look at it with
 \fBs9s job \-\-log \-\-job\-id=\fR\fIID\fR before doing anything else.
 
 If s9s is interrupted or loses the controller while it waits for the first

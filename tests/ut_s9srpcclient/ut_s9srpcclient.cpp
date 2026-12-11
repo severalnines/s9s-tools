@@ -3457,7 +3457,7 @@ UtS9sRpcClient::testDropClusterUninstallUnreadableEnd()
                     options->exitStatus(),
                     S9sString(poll) == "CONNERR" && mode != "log"
                             ? S9sOptions::ConnectionError
-                            : S9sOptions::JobFailed);
+                            : S9sOptions::Failed);
             S9S_VERIFY(err.contains("Could not read how job 43"));
         }
     }
