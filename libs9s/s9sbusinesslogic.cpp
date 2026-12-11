@@ -1956,9 +1956,14 @@ S9sBusinessLogic::uninstallThenDropCluster(
     success = client.dropCluster();
     created = client.reply();
 
-    if (!success || !created.isOk())
+    if (!success || !created.isOk() || created.jobId() <= 0)
     {
-        maybeJobRegistered(client, clusterId, success);
+        // Prints the error and sets the exit status the refusal maps to.
+        if (!success || !created.isOk())
+            maybeJobRegistered(client, clusterId, success);
+        else
+            PRINT_ERROR("The controller did not return the ID of the job.");
+
         if (options->exitStatus() == S9sOptions::ExitOk)
             options->setExitStatus(S9sOptions::Failed);
 

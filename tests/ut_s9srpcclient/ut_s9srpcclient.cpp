@@ -2812,13 +2812,15 @@ executeDropClusterPrinting(
  * failed connection sets, as S9sRpcClient::doExecuteRequest() does), "AUTH"
  * (the session expired) or "NOJOB" (an Ok reply without the job). A job with
  * no status listed is not known to the controller. The job created as number
- * refusedCreate (counted from 0) is refused for lack of access.
+ * refusedCreate (counted from 0) is refused for lack of access, and the one
+ * created as number jobLessCreate gets an Ok reply without a job.
  */
 class FakeJobController
 {
     public:
         explicit FakeJobController(S9sRpcClientTester &client)
             : refusedCreate(-1)
+            , jobLessCreate(-1)
             , m_client(client)
             , m_nCreated(0)
         {
@@ -2827,6 +2829,7 @@ class FakeJobController
 
         std::map<int, std::vector<S9sString>> statuses;
         int                                   refusedCreate;
+        int                                   jobLessCreate;
 
     private:
         void answer()
@@ -2843,6 +2846,14 @@ class FakeJobController
                 {
                     reply["request_status"] = "AccessDenied";
                     reply["error_string"]   = "Access denied.";
+                    m_client.setCannedReply(operation, reply);
+                    ++m_nCreated;
+                    return;
+                }
+
+                if (m_nCreated == jobLessCreate)
+                {
+                    reply["request_status"] = "Ok";
                     m_client.setCannedReply(operation, reply);
                     ++m_nCreated;
                     return;
@@ -3122,8 +3133,8 @@ UtS9sRpcClient::testDropClusterPlainUnchanged()
  * 43) are told apart, an unknown outcome of the first is not reported as a
  * failure of it, an error the program recovered from does not fail the
  * command, the controller's reason for refusing a job keeps its exit status,
- * batch mode prints only the drop job's ID, and with --wait the drop job's
- * own end sets the exit status.
+ * a drop reply without a job is a refusal, batch mode prints only the drop
+ * job's ID, and with --wait the drop job's own end sets the exit status.
  */
 bool
 UtS9sRpcClient::testDropClusterUninstallOutcome()
@@ -3359,6 +3370,31 @@ UtS9sRpcClient::testDropClusterUninstallOutcome()
                 "uninstall_cluster_software getJobInstance remove_cluster");
         S9S_COMPARE(options->exitStatus(), S9sOptions::AccessDenied);
         S9S_VERIFY(err.contains("s9s cluster --drop --cluster-id=7"));
+    }
+
+    // The drop job's reply is Ok but carries no job: nothing reports it as
+    // created, batch and JSON output stay empty, and no job is followed.
+    for (const char *mode : { "", "batch", "print_json", "wait" })
+    {
+        S9sRpcClientTester client;
+        FakeJobController  controller(client);
+        S9sString          out, err;
+
+        setDropUninstallOptions(options);
+        if (*mode)
+            options->m_options[mode] = true;
+
+        controller.statuses[42]  = { "FINISHED" };
+        controller.jobLessCreate = 1;
+
+        executeDropClusterPrinting(client, 7, out, err);
+        S9S_COMPARE(
+                requestSequence(client.requests()),
+                "uninstall_cluster_software getJobInstance remove_cluster");
+        S9S_COMPARE(options->exitStatus(), S9sOptions::Failed);
+        S9S_VERIFY(err.contains("s9s cluster --drop --cluster-id=7"));
+        if (S9sString(mode) == "batch" || S9sString(mode) == "print_json")
+            S9S_COMPARE(out, "");
     }
 
     options->m_options.clear();
