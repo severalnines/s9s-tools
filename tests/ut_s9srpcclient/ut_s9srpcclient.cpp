@@ -3451,9 +3451,8 @@ UtS9sRpcClient::testDropClusterUninstallUnreadableEnd()
             client.setReplyFor("getJobLog", failed);
 
             executeDropClusterPrinting(client, 7, out, err);
-            S9S_VERIFY(
-                    requestSequence(client.requests())
-                            .contains("remove_cluster"));
+            S9S_VERIFY(requestSequence(client.requests())
+                               .contains("remove_cluster"));
             S9S_COMPARE(
                     options->exitStatus(),
                     S9sString(poll) == "CONNERR" && mode != "log"
