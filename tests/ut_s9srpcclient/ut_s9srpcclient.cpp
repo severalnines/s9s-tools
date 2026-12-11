@@ -3372,6 +3372,30 @@ UtS9sRpcClient::testDropClusterUninstallOutcome()
         S9S_VERIFY(err.contains("s9s cluster --drop --cluster-id=7"));
     }
 
+    // The uninstall job FAILED: without --force the controller deletes no
+    // data, so the error names --force as the remedy; with --force, or when
+    // the job was ABORTED, it does not.
+    for (int variant = 0; variant < 3; ++variant)
+    {
+        S9sRpcClientTester client;
+        FakeJobController  controller(client);
+        S9sString          out, err;
+
+        setDropUninstallOptions(options);
+        if (variant != 1)
+            options->m_options.erase("force");
+
+        controller.statuses[42] = { variant == 2 ? "ABORTED" : "FAILED" };
+
+        executeDropClusterPrinting(client, 7, out, err);
+        S9S_COMPARE(
+                requestSequence(client.requests()),
+                "uninstall_cluster_software getJobInstance");
+        S9S_COMPARE(options->exitStatus(), S9sOptions::JobFailed);
+        S9S_VERIFY(err.contains("See job 42."));
+        S9S_COMPARE(err.contains("again with --force"), variant == 0);
+    }
+
     // The drop job's reply is Ok but carries no job: nothing reports it as
     // created, batch and JSON output stay empty, and no job is followed.
     for (const char *mode : { "", "batch", "print_json", "wait" })

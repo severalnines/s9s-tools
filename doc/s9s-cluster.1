@@ -470,11 +470,11 @@ and the node's data folder; of a data folder set at creation, only the
 contents the search engine owns are deleted.
 
 This deletes the data, so the controller asks for consent: without
-\fB\-\-force\fR it deletes nothing, the job lists for each node what would
-be deleted (the size of the data, the number of indices and of snapshots) and
-fails, and the cluster is not dropped. Repeat the command with
-\fB\-\-force\fR to delete it; \fB\-\-force\fR then also applies to the
-job that drops the cluster, as described above.
+\fB\-\-force\fR it deletes nothing: the job names the nodes and the total
+that would be deleted on them (the size of the data, the number of indices
+and of snapshots) and fails, the cluster is not dropped, and s9s says to run
+the command again with \fB\-\-force\fR to delete it. \fB\-\-force\fR then
+also applies to the job that drops the cluster, as described above.
 
 A data folder that holds snapshots is never deleted, not even with
 \fB\-\-force\fR: the job reports that node as still installed and does not

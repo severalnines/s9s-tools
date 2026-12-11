@@ -1945,6 +1945,17 @@ S9sBusinessLogic::uninstallThenDropCluster(
                 clusterId,
                 jobId);
 
+        // The most common first run: the controller lists the data it would
+        // delete and fails the job, changing nothing, until --force is given.
+        if (status == "FAILED" && !options->force())
+        {
+            PRINT_ERROR(
+                    "Without --force the controller deletes no data; if job "
+                    "%d lists the data to delete, run the command again with "
+                    "--force to delete it.",
+                    jobId);
+        }
+
         options->setExitStatus(S9sOptions::JobFailed);
         return;
     }
