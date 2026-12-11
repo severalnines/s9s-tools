@@ -1976,7 +1976,14 @@ S9sBusinessLogic::uninstallThenDropCluster(
     {
         waitForJob(clusterId, created.jobId(), client);
         status = jobEndStatusOf(client.reply());
-        if (status == "FAILED" || status == "ABORTED")
+        if (status == "FINISHED")
+        {
+            // As for the first job: a failed request the wait retried does
+            // not fail the command once the job is seen FINISHED.
+            options->setExitStatus(
+                    static_cast<S9sOptions::ExitCodes>(exitStatus));
+        }
+        else if (status == "FAILED" || status == "ABORTED")
         {
             options->setExitStatus(S9sOptions::JobFailed);
         }

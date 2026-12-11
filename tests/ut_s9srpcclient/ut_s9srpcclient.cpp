@@ -3420,7 +3420,8 @@ UtS9sRpcClient::testDropClusterUninstallTimeout()
  * when the end of a job can not be read because every poll fails: an unknown
  * end of the drop job fails the command and names that job, keeping the exit
  * status a failed connection set; an unknown end of the uninstall job drops
- * nothing.
+ * nothing. A failed connection the wait for the drop job recovers from does
+ * not fail the command once the job is seen FINISHED.
  */
 bool
 UtS9sRpcClient::testDropClusterUninstallUnreadableEnd()
@@ -3460,6 +3461,28 @@ UtS9sRpcClient::testDropClusterUninstallUnreadableEnd()
                             : S9sOptions::Failed);
             S9S_VERIFY(err.contains("Could not read how job 43"));
         }
+    }
+
+    // A poll of the drop job fails, the next one sees it FINISHED: the
+    // cluster was dropped and the failed poll leaves no trace.
+    for (int json = 0; json < 2; ++json)
+    {
+        S9sRpcClientTester client;
+        FakeJobController  controller(client);
+        S9sString          out, err;
+
+        setDropUninstallOptions(options);
+        options->m_options["wait"] = true;
+        if (json)
+            options->m_options["print_json"] = true;
+
+        controller.statuses[42] = { "FINISHED" };
+        controller.statuses[43] = { "CONNERR", "FINISHED" };
+
+        executeDropClusterPrinting(client, 7, out, err);
+        S9S_COMPARE(pollsAfter(client.requests(), "remove_cluster", 43), 2);
+        S9S_COMPARE(options->exitStatus(), S9sOptions::ExitOk);
+        S9S_VERIFY(!err.contains("Could not read how job 43"));
     }
 
     // The uninstall job's end can not be read: nothing is dropped.
