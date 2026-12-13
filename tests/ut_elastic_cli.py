@@ -6,6 +6,7 @@ import json
 import os
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -333,6 +334,54 @@ class Elastic(unittest.TestCase):
         self.assertEqual(result["roles"][0]["index_permissions"], ROLE["index_permissions"])
         self.cli(args, [dict(ROLES, roles=[entry])], human=True)
         self.cli(args, [dict(ROLES, role_mappings_with_role_templates=[{"secret": LOGIN}])], 8)
+
+    def test_filter_preserves_incomplete_status(self):
+        malformed = dict(BASE, role_mappings_state="not_applicable", total=1,
+                         users=[dict(USER, enabled="yes")])
+        for extra in ([], ["--name=missing"]):
+            with self.subTest(extra=extra):
+                result = self.cli(["--list-users", *extra], [malformed], 8)
+                self.assertTrue(result["incomplete"])
+
+    def test_blank_rule(self):
+        mapping = dict(mapping="orders", enabled=True, is_built_in=False,
+                       rule="", users=[], backend_roles=[], and_backend_roles=[], hosts=[])
+        args = ["--list-roles", "--name=orders"]
+        for rule in ("", "  ", "\t\n\r"):
+            with self.subTest(rule=rule):
+                role = dict(ROLE, mapped_by=[dict(mapping, rule=rule)])
+                self.cli(args, [dict(ROLES, roles=[role])], 8)
+        disabled = dict(ROLE, mapped_by=[dict(mapping, enabled=False)])
+        self.cli(args, [dict(ROLES, roles=[disabled])])
+        self.cli(args, [dict(ROLES, vendor="opensearch", roles=[dict(ROLE, mapped_by=[mapping])])])
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires Darwin extended ACLs")
+    def test_private_key_acl(self):
+        # The fixture key is disposable, under a mode-0700 temporary directory.
+        args = ["--delete-user", "--name=reader"]
+        try:
+            subprocess.run(["/bin/chmod", "+a", "everyone allow read", self.key], check=True)
+            self.assertEqual(self.key.stat().st_mode & 0o777, 0o600)
+            result = self.cli(args, code=3)
+            self.assertEqual(result["refusal"], "invalid_private_key")
+            self.assertFalse(self.server.calls)
+        finally:
+            subprocess.run(["/bin/chmod", "-N", self.key], check=True)
+        self.cli(args, [dict(BASE, user_deleted=True)])
+
+    def test_completion(self):
+        def complete(*words):
+            script = 'source "$1"; shift; COMP_WORDS=(s9s "$@"); COMP_CWORD=$#; _s9s; echo "${COMPREPLY[@]}"'
+            result = subprocess.run(["bash", "-c", script, "bash",
+                                     BINARY.parents[1] / "doc" / "s9s_completion", *words],
+                                    check=True, capture_output=True, text=True)
+            return result.stdout.split()
+        self.assertIn("elastic", complete("ela"))
+        self.assertIn("--list-roles", complete("elastic", ""))
+        self.assertEqual(complete("elastic", "--create-user", "--pass"), ["--password-stdin"])
+        self.assertIn("--controller-cert-sha256=", complete("elastic", "--list-users", "--cont"))
+        self.assertIn("--revision=", complete("elastic", "--update-role", "--rev"))
+        self.assertNotIn("--password-stdin", complete("elastic", "--delete-user", ""))
 
     def test_mapping_fields(self):
         for vendor in ("elasticsearch", "opensearch"):
