@@ -27,6 +27,7 @@ The CLI ignores defaults from configuration files. Supply a positive numeric
 cluster ID, an HTTPS hostname or IPv4 address with port, and an unencrypted
 RSA private key. Use a regular file owned by the invoking user, with no
 group or other permissions (mode 0600 or 0400). Symbolic links are refused.
+On macOS the key must also have no extended ACL granting read access.
 The CLI takes the path literally. Use "$HOME/.s9s/admin.key" in a shell
 to expand your home directory instead of passing a literal tilde.
 The SHA-256 fingerprint

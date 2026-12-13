@@ -685,9 +685,12 @@ namespace
             if (!stringList(field(entry, key))
                 || (!openSearch && !entry.at(key).toVariantList().empty()))
                 return false;
-        return !openSearch
-                || (entry.at("enabled").toBoolean()
-                    && entry.at("rule").toString().empty());
+        const auto rule    = entry.at("rule").toString();
+        const bool enabled = entry.at("enabled").toBoolean();
+        if (openSearch)
+            return enabled && rule.empty();
+        return !enabled
+                || rule.find_first_not_of(" \t\r\n\v\f") != std::string::npos;
     }
 
     bool validSources(const Map &record, bool users, bool openSearch)
@@ -854,12 +857,15 @@ namespace
                         || !(users ? stringList(field(record, "roles"))
                                    : validRole(record, false)))
                         complete = false;
+                    // Filtering changes visibility, not the completeness
+                    // guarantees that justify a definitive name miss.
+                    auto projected = project(
+                            record,
+                            users ? Shape::User : Shape::Role,
+                            complete);
                     if (filter.empty() || name == filter)
                     {
-                        visible.push_back(
-                                project(record,
-                                        users ? Shape::User : Shape::Role,
-                                        complete));
+                        visible.push_back(projected);
                         found = true;
                     }
                 }
