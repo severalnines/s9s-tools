@@ -3431,6 +3431,8 @@ UtS9sOptions::testElasticConfig()
     const S9sString url   = options->controllerUrl(false);
     S9S_COMPARE(url, "https://remote.example.invalid:9512");
     for (const char *candidate : { url.c_str(),
+                                   "HTTPS://remote.example.invalid:9512",
+                                   "HtTpS://remote.example.invalid:9512",
                                    "https://remote.example.invalid:9513",
                                    "https://other.example.invalid:9512" })
     {
@@ -3442,7 +3444,13 @@ UtS9sOptions::testElasticConfig()
         options                                    = S9sOptions::instance();
         options->m_options["config_file"]          = path;
         options->m_options["elastic_upgrade_mode"] = "plan";
-        S9S_VERIFY(options->loadConfigFiles() == (url == candidate));
+        const bool matching = S9sString(candidate).toLower() == url;
+        S9S_VERIFY(options->loadConfigFiles() == matching);
+        if (matching)
+        {
+            S9S_VERIFY(options->useTls());
+            S9S_COMPARE(options->controllerProtocol(), "https");
+        }
     }
 
     S9sOptions::uninit();
