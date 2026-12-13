@@ -3296,6 +3296,9 @@ UtS9sOptions::testElasticUpgrade()
                    "--cluster-id=99999999999999999999999999",
                    apply,
                    "--log"));
+    S9S_VERIFY(!parse(upgrade, id, plan, "--account='unterminated"));
+    S9S_COMPARE(S9sOptions::instance()->exitStatus(), S9sOptions::BadOptions);
+    S9S_VERIFY(S9sOptions::instance()->errorString().contains("--account"));
     S9S_VERIFY(!parse(upgrade, id, plan, "--admin-password=secret42"));
     S9S_VERIFY(
             S9sOptions::instance()->errorString().contains("--admin-password"));
@@ -3332,6 +3335,18 @@ UtS9sOptions::testElasticUpgrade()
 bool
 UtS9sOptions::testElasticDiagnostics()
 {
+    for (const char *password : { "private42", "user", "--help" })
+    {
+        S9sOptions::uninit();
+        S9sOptions *options = S9sOptions::instance();
+        const char *argv[] = { "s9s", "--password", password, "cluster",
+            "--upgrade-cluster", "--cluster-id=42", "--elastic-upgrade-mode=plan", nullptr };
+        int argc = 7;
+        S9S_VERIFY(options->readOptions(&argc, (char **)argv));
+        S9S_COMPARE(options->password(), password);
+        S9S_VERIFY(!options->commandLine().contains(password));
+    }
+
     for (bool separate : { false, true })
     {
         S9sOptions::uninit();
@@ -3374,6 +3389,17 @@ UtS9sOptions::testElasticConfig()
     S9S_VERIFY(options->loadConfigFiles());
     S9S_COMPARE(options->controllerHostName(), "test.controller.name");
     S9S_COMPARE(options->controllerPort(), 42);
+    S9sOptions::uninit();
+    options = S9sOptions::instance();
+    const char *split[] = { "s9s", "cluster", "--upgrade-cluster", "--cluster-id=42",
+        "--elastic-upgrade-mode=plan", "--config-file",
+        S9sFile::fileExists("tests/s9s_configs/controller_split.conf")
+            ? "tests/s9s_configs/controller_split.conf"
+            : "s9s_configs/controller_split.conf", nullptr };
+    S9S_VERIFY(options->readOptions(&argc, (char **)split));
+    S9S_VERIFY(options->loadConfigFiles());
+    S9S_COMPARE(options->controllerHostName(), "remote.example.invalid");
+    S9S_COMPARE(options->controllerPort(), 9512);
     S9sOptions::uninit();
     return true;
 }
