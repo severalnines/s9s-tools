@@ -90,6 +90,8 @@ main(int argc, char **argv)
     success = options->readOptions(&argc, argv);
     if (!success)
     {
+        if (options->exitStatus() == S9sOptions::ExitOk)
+            options->setExitStatus(S9sOptions::BadOptions);
         S9S_DEBUG("readOptions() failed");
         S9S_DEBUG("*** exitStatus: %d", options->exitStatus());
         if (!options->errorString().empty())
@@ -102,11 +104,10 @@ main(int argc, char **argv)
         goto finalize;
     }
   
-    if (getenv("S9S_IGNORE_CONFIG") == NULL
-        || (!options->getString("elastic_upgrade_mode").empty()
-            && !options->configFile().empty()))
+    if (getenv("S9S_IGNORE_CONFIG") == NULL)
     {
-        if (options->configFile().empty())
+        if (options->getString("elastic_upgrade_mode").empty()
+            || options->configFile().empty())
             options->createConfigFiles();
 
         if (!options->loadConfigFiles()

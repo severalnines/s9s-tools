@@ -6714,15 +6714,19 @@ UtS9sRpcClient::testElasticUpgrade()
         S9S_VERIFY(!client.reply().isOk());
     }
 
-    for (const S9sVariant &id : { S9sVariant(true), S9sVariant(0),
-            S9sVariant(-1), S9sVariant("1"), S9sVariant(1.9),
-            S9sVariant(static_cast<ulonglong>(4294967297ULL)) })
+    for (const S9sVariant &id :
+         { S9sVariant(true),
+           S9sVariant(0),
+           S9sVariant(-1),
+           S9sVariant("1"),
+           S9sVariant(1.9),
+           S9sVariant(static_cast<ulonglong>(4294967297ULL)) })
     {
         S9sRpcClientTester badId;
         lookup(badId, 42, "ELASTIC", true);
         S9sVariantMap job, created;
-        job["job_id"] = id;
-        created["job"] = job;
+        job["job_id"]             = id;
+        created["job"]            = job;
         created["request_status"] = "Ok";
         badId.setReplyFor("createJobInstance", created);
         S9S_VERIFY(!badId.upgradeCluster());
@@ -6741,11 +6745,11 @@ UtS9sRpcClient::testElasticUpgrade()
     S9sRpcClientTester moved;
     lookup(moved, 42, "ELASTIC", true);
     S9sVariantMap leader, controllers, redirect;
-    leader["hostname"] = "new.example.invalid";
-    leader["role"] = "leader";
-    leader["port"] = 9500;
-    controllers["next"] = leader;
-    redirect["controllers"] = controllers;
+    leader["hostname"]         = "new.example.invalid";
+    leader["role"]             = "leader";
+    leader["port"]             = 9500;
+    controllers["next"]        = leader;
+    redirect["controllers"]    = controllers;
     redirect["request_status"] = "Redirect";
     moved.setReplyFor("createJobInstance", redirect);
     S9S_VERIFY(!moved.upgradeCluster());

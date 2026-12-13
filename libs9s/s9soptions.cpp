@@ -1040,8 +1040,16 @@ S9sOptions::checkController()
     // default port apart from a configured one.
     if (!tmp.empty())
         setController(tmp);
-    else
+    else if (
+            m_userConfig.variableValue("controller_host_name").empty()
+            && m_systemConfig.variableValue("controller_host_name").empty())
         setController("https://localhost");
+    else if (
+            m_userConfig.variableValue("controller_protocol").empty()
+            && m_systemConfig.variableValue("controller_protocol").empty()
+            && m_userConfig.variableValue("rpc_tls").empty()
+            && m_systemConfig.variableValue("rpc_tls").empty())
+        m_options["controller_protocol"] = "https";
 }
 
 /**
@@ -8253,24 +8261,8 @@ S9sOptions::readOptions(
     if (*argc > 1 && S9sString(argv[1]) == "elastic")
         return readElasticOptions(*argc, argv);
 
-    // Reconstructing the command line from argv[]. This is used for debugging.
-    m_allOptions = "";
-    for (int idx = 0; argv[idx] != NULL; ++idx)
-    {
-        if (!m_allOptions.empty())
-            m_allOptions += " ";
-
-        const S9sString arg = argv[idx];
-        if (arg == "--password" && argv[idx + 1])
-        {
-            m_allOptions += "--password [redacted]";
-            ++idx;
-        }
-        else if (arg.startsWith("--password="))
-            m_allOptions += "--password=[redacted]";
-        else
-            m_allOptions += arg;
-    }
+    // Diagnostic logs must never include raw credentials or reset tokens.
+    m_allOptions = S9sFile::basename(argv[0]);
 
     if (*argc < 2)
     {
@@ -8296,6 +8288,17 @@ S9sOptions::readOptions(
         if (argv[n] == NULL)
             break;
 
+        const S9sString arg = argv[n];
+        if (arg == "--password" || arg == "--new-password" || arg == "--token"
+            || arg == "--old-password" || arg == "--controller"
+            || arg == "--cmon-user" || arg == "--config-file"
+            || arg == "--private-key-file" || arg == "--log-file"
+            || arg == "--cluster-id" || arg == "--elastic-upgrade-mode"
+            || arg == "--elastic-target-version")
+        {
+            ++n;
+            continue;
+        }
         if (argv[n][0] == '-')
             continue;
         
@@ -8306,6 +8309,7 @@ S9sOptions::readOptions(
         if (!retval)
             return retval;
 
+        m_allOptions += S9sString(" ") + argv[n];
         break;
     }
     switch (m_operationMode)
@@ -8574,7 +8578,6 @@ S9sOptions::setMode(
 {
     bool retval = true;
    
-    S9S_DEBUG("*** modeName: '%s'", STR(modeName));
     if (m_modes.contains(modeName))
     {
         m_operationMode = m_modes.at(modeName);
@@ -8585,7 +8588,7 @@ S9sOptions::setMode(
     } else if (!modeName.empty())
     {
         // There is a mode, but it is not supported or invalid.
-        m_errorMessage.sprintf("The '%s' is not a valid mode.", STR(modeName));
+        m_errorMessage = "Invalid command mode.";
         m_exitStatus = BadOptions;
         retval = false;
     } else {
@@ -16820,14 +16823,20 @@ S9sOptions::readOptionsCluster(
     };
 
     std::set<int> seen;
-    std::vector<int> optionOrder;
+    struct Argument
+    {
+            int         code;
+            const char *name;
+            char       *value;
+    };
+    std::vector<Argument> arguments;
     bool          repeated = false;
     S9sString     idText;
     optind = 0;
     //opterr = 0;
     for (;;)
     {
-        int option_index = 0;
+        int option_index = -1;
         c = getopt_long(
                 argc, argv, "hvc:t:VLli:", 
                 long_options, &option_index);
@@ -16835,10 +16844,59 @@ S9sOptions::readOptionsCluster(
         if (c == -1)
             break;
 
-        optionOrder.push_back(c);
+        arguments.push_back(
+                { c,
+                  option_index < 0 ? nullptr : long_options[option_index].name,
+                  optarg });
         if (!seen.insert(c).second)
             repeated = true;
+    }
 
+    // Check eligibility before invoking a command-specific value parser,
+    // even if the upgrade mode comes after the unsupported option.
+    const bool elastic = seen.count(OptionElasticUpgradeMode)
+            || seen.count(OptionElasticTargetVersion)
+            || seen.count(OptionAllowDowntime);
+    for (const auto &argument : arguments)
+    {
+        // Only connection, display and job metadata may accompany these flags.
+        static const std::set<int> allowed = { OptionUpgradeCluster,
+                                               OptionElasticUpgradeMode,
+                                               OptionElasticTargetVersion,
+                                               OptionAllowDowntime,
+                                               'i',
+                                               'c',
+                                               'u',
+                                               'p',
+                                               'G',
+                                               'h',
+                                               'l',
+                                               'v',
+                                               OptionDebug,
+                                               OptionPrivateKeyFile,
+                                               OptionRpcTls,
+                                               OptionPrintJson,
+                                               OptionPrintRequest,
+                                               OptionColor,
+                                               OptionConfigFile,
+                                               OptionLogFile,
+                                               OptionBatch,
+                                               OptionWait,
+                                               OptionJobTitle,
+                                               OptionJobTags };
+        c                                  = argument.code;
+        if (elastic && !allowed.count(c))
+        {
+            if (argument.name)
+                m_errorMessage.sprintf(
+                        "Unsupported elastic upgrade option --%s.",
+                        argument.name);
+            else
+                m_errorMessage = "Unsupported elastic upgrade option.";
+            m_exitStatus = BadOptions;
+            return false;
+        }
+        char *optarg = argument.value;
         switch (c)
         {
             case OptionHelp:
@@ -16869,8 +16927,6 @@ S9sOptions::readOptionsCluster(
             case 'p':
                 // --password=PASSWORD
                 m_options["password"] = optarg;
-                // getopt_long also accepts abbreviated password flags.
-                m_allOptions = "s9s cluster [arguments redacted]";
                 break;
 
             case OptionPrivateKeyFile:
@@ -18074,35 +18130,8 @@ S9sOptions::readOptionsCluster(
         m_extraArguments << argv[idx];
     }
 
-    if (seen.count(OptionElasticUpgradeMode)
-        || seen.count(OptionElasticTargetVersion)
-        || seen.count(OptionAllowDowntime))
+    if (elastic)
     {
-        // Only connection, display and job metadata may accompany these flags.
-        static const std::set<int> allowed = { OptionUpgradeCluster,
-                                               OptionElasticUpgradeMode,
-                                               OptionElasticTargetVersion,
-                                               OptionAllowDowntime,
-                                               'i',
-                                               'c',
-                                               'u',
-                                               'p',
-                                               'G',
-                                               'h',
-                                               'l',
-                                               'v',
-                                               OptionDebug,
-                                               OptionPrivateKeyFile,
-                                               OptionRpcTls,
-                                               OptionPrintJson,
-                                               OptionPrintRequest,
-                                               OptionColor,
-                                               OptionConfigFile,
-                                               OptionLogFile,
-                                               OptionBatch,
-                                               OptionWait,
-                                               OptionJobTitle,
-                                               OptionJobTags };
         const S9sString            mode    = getString("elastic_upgrade_mode");
         char                      *end     = nullptr;
         errno                              = 0;
@@ -18128,29 +18157,10 @@ S9sOptions::readOptionsCluster(
                       "arguments.";
         else if (seen.count(OptionConfigFile) && configFile().empty())
             m_errorMessage = "Specify a nonempty --config-file path.";
+        else if (seen.count(OptionConfigFile) && getenv("S9S_IGNORE_CONFIG"))
+            m_errorMessage = "--config-file conflicts with S9S_IGNORE_CONFIG.";
         else
-        {
             m_options["cluster_id"] = static_cast<int>(id);
-            for (int code : optionOrder)
-            {
-                if (allowed.count(code))
-                    continue;
-
-                for (const auto &option : long_options)
-                {
-                    if (option.name && option.val == code)
-                    {
-                        m_errorMessage.sprintf(
-                                "Unsupported elastic upgrade option --%s.",
-                                option.name);
-                        break;
-                    }
-                }
-                if (m_errorMessage.empty())
-                    m_errorMessage = "Unsupported elastic upgrade option.";
-                break;
-            }
-        }
 
         if (!m_errorMessage.empty())
         {

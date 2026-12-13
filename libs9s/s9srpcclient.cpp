@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <iostream> 
 #include <ctime>
+#include <climits>
 #include <regex>
 
 //#define DEBUG
@@ -46,6 +47,13 @@
 
 namespace
 {
+    bool sensitiveRequest(const S9sString &uri, const S9sVariantMap &request)
+    {
+        return uri.startsWith("/v2/auth") || request.contains("password")
+                || request.contains("new_password")
+                || request.contains("password_reset_token");
+    }
+
     const S9sString AWS_CLOUD_PROVIDER = "aws";
     const S9sString S3_CLOUD_SERVICE_PROVIDER  = "s3";
     const int       MAX_CLICKHOUSE_WEIGHT_TOTAL = 10000;
@@ -8946,21 +8954,27 @@ S9sRpcClient::upgradeCluster()
     request["operation"]  = "createJobInstance";
     request["job"]        = job;
 
-    retval = executeRequest(uri, request);
-    if (retval && !mode.empty())
+    if (mode.empty())
+        return executeRequest(uri, request);
+
+    // A new leader has not passed capability admission. Never replay a job.
+    retval = executeRequest(uri, request, true, S9s::DenyRedirect);
+    const S9sRpcReply created = reply();
+    const auto        id      = created.valueByPath("/job/job_id");
+    const bool        validId = (id.isInt() || id.isULongLong())
+            && id.toULongLong() > 0 && id.toULongLong() <= INT_MAX;
+    if (!retval || created.isRedirect()
+        || (!created.contains("request_status")
+            && !created.contains("requestStatus"))
+        || (created.isOk() && !validId))
     {
-        const S9sRpcReply created = reply();
-        if ((!created.contains("request_status")
-             && !created.contains("requestStatus"))
-            || (created.isOk() && created.jobId() <= 0))
-        {
-            m_priv->m_reply.clear();
-            m_priv->m_reply["request_status"] = "InvalidRequest";
-            m_priv->m_reply["error_string"]
-                    = "Unconfirmed createJobInstance result. Check jobs before "
-                      "retrying.";
-            return false;
-        }
+        S9sString warning
+                = "Unconfirmed createJobInstance result. Check jobs before "
+                  "retrying.";
+        if (!retval && !errorString().empty())
+            warning += " " + errorString();
+        setError(warning, "InvalidRequest");
+        return false;
     }
 
     return retval;
@@ -14562,7 +14576,7 @@ S9sRpcClient::executeRequest(
     request["request_created"] = timeString;
     request["request_id"]      = ++m_priv->m_requestId;
     
-    if (printRequest)
+    if (printRequest && !sensitiveRequest(uri, request))
         printRequestJson(request);
 
     while (true)
@@ -14688,7 +14702,7 @@ S9sRpcClient::doExecuteRequest(
     size_t       payloadSize = 0;
     bool         isJSonStream = false;
 
-    const bool authentication = uri == "/v2/auth";
+    const bool authentication = sensitiveRequest(uri, request);
     PRINT_LOG("Sending request to '%s'.", STR(uri));
     PRINT_VERBOSE("Preparing to send request.");
 
