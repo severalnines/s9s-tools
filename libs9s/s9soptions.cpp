@@ -33,6 +33,9 @@
 #include <sys/ioctl.h>
 #include <stdio.h>
 #include <cstdlib>
+#include <algorithm>
+#include <climits>
+#include <set>
 #include <getopt.h>
 #include <stdarg.h>
 #include <unistd.h>
@@ -268,6 +271,9 @@ enum S9sOptionType
     OptionDeleteDatabase,
     OptionAvailableUpgrades,
     OptionUpgradeCluster,
+    OptionElasticUpgradeMode,
+    OptionElasticTargetVersion,
+    OptionAllowDowntime,
     OptionCheckPkgUpgrades,
     OptionListDatabases,
     OptionListFiles,
@@ -9159,6 +9165,14 @@ S9sOptions::printHelpCluster()
 "  --sync                     Synchronize cluster list with UI Frontend.\n"
 "  --uninstall-cmonagents     Starts a job to remove Cmon Agents (TopQuery Monitoring) from the nodes.\n"
 "  --upgrade-cluster          Upgrade database software on the cluster.\n"
+"  --elastic-upgrade-mode=plan|apply   Preview or run an "
+           "Elasticsearch or\n"
+           "                                      OpenSearch upgrade by "
+           "cluster ID.\n"
+           "  --elastic-target-version=X.Y.Z      Pin an exact package "
+           "release.\n"
+           "  --allow-downtime                    Accept downtime for this "
+           "upgrade.\n"
 
 
 "\n"
@@ -16451,6 +16465,40 @@ S9sOptions::checkOptionsMetaType()
     return true;
 }
 
+// Match the controller's three unsigned decimal components, with a positive
+// major version and no leading zeros or package suffixes.
+static bool
+validElasticTarget(const S9sString &target)
+{
+    size_t pos = 0;
+    for (int part = 0; part < 3; ++part)
+    {
+        if (part)
+        {
+            if (pos == target.size() || target[pos] != '.')
+                return false;
+            ++pos;
+        }
+
+        const size_t start = pos;
+        unsigned     value = 0;
+        while (pos < target.size() && target[pos] >= '0' && target[pos] <= '9')
+        {
+            const unsigned digit = target[pos++] - '0';
+            if (value > (UINT_MAX - digit) / 10)
+                return false;
+
+            value = value * 10 + digit;
+        }
+
+        if (pos == start || (!part && !value)
+            || (pos - start > 1 && target[start] == '0'))
+            return false;
+    }
+
+    return pos == target.size();
+}
+
 /**
  * Reads the command line options in "cluster" mode.
  */
@@ -16506,6 +16554,15 @@ S9sOptions::readOptionsCluster(
         { "delete-database",  no_argument,       0, OptionDeleteDatabase  },
         { "available-upgrades",  no_argument,    0, OptionAvailableUpgrades  },
         { "upgrade-cluster",  no_argument,       0, OptionUpgradeCluster  },
+        { "elastic-upgrade-mode",
+          required_argument,
+          0,
+          OptionElasticUpgradeMode },
+        { "elastic-target-version",
+          required_argument,
+          0,
+          OptionElasticTargetVersion },
+        { "allow-downtime", no_argument, 0, OptionAllowDowntime },
         { "check-pkg-upgrades",  no_argument,    0, OptionCheckPkgUpgrades  },
         { "create",           no_argument,       0, OptionCreate          },
         { "create-report",    no_argument,       0, OptionCreateReport    },
@@ -16743,6 +16800,9 @@ S9sOptions::readOptionsCluster(
         { 0, 0, 0, 0 }
     };
 
+    std::set<int> seen;
+    bool          repeated = false;
+    S9sString     idText;
     optind = 0;
     //opterr = 0;
     for (;;)
@@ -16754,6 +16814,9 @@ S9sOptions::readOptionsCluster(
 
         if (c == -1)
             break;
+
+        if (!seen.insert(c).second)
+            repeated = true;
 
         switch (c)
         {
@@ -17001,6 +17064,18 @@ S9sOptions::readOptionsCluster(
                 m_options["available_upgrades"] = true;
                 break;
 
+            case OptionElasticUpgradeMode:
+                m_options["elastic_upgrade_mode"] = optarg;
+                break;
+
+            case OptionElasticTargetVersion:
+                m_options["elastic_target_version"] = optarg;
+                break;
+
+            case OptionAllowDowntime:
+                m_options["allow_downtime"] = true;
+                break;
+
             case OptionUpgradeCluster:
                 // --upgrade-cluster
                 m_options["upgrade_cluster"] = true;
@@ -17166,6 +17241,7 @@ S9sOptions::readOptionsCluster(
 
             case 'i':
                 // -i, --cluster-id=ID
+                idText                  = optarg;
                 m_options["cluster_id"] = atoi(optarg);
                 break;
             
@@ -17974,6 +18050,67 @@ S9sOptions::readOptionsCluster(
     for (int idx = optind + 1; idx < argc; ++idx)
     {
         m_extraArguments << argv[idx];
+    }
+
+    if (seen.count(OptionElasticUpgradeMode)
+        || seen.count(OptionElasticTargetVersion)
+        || seen.count(OptionAllowDowntime))
+    {
+        // Only connection, display and job metadata may accompany these flags.
+        static const std::set<int> allowed = { OptionUpgradeCluster,
+                                               OptionElasticUpgradeMode,
+                                               OptionElasticTargetVersion,
+                                               OptionAllowDowntime,
+                                               'i',
+                                               'c',
+                                               'u',
+                                               'p',
+                                               'G',
+                                               'h',
+                                               'l',
+                                               'v',
+                                               OptionDebug,
+                                               OptionPrivateKeyFile,
+                                               OptionRpcTls,
+                                               OptionPrintJson,
+                                               OptionPrintRequest,
+                                               OptionColor,
+                                               OptionConfigFile,
+                                               OptionLogFile,
+                                               OptionBatch,
+                                               OptionWait,
+                                               OptionJobTitle,
+                                               OptionJobTags };
+        const S9sString            mode    = getString("elastic_upgrade_mode");
+        if (!isUpgradeClusterRequested() || (mode != "plan" && mode != "apply"))
+            m_errorMessage
+                    = "Use --upgrade-cluster with --elastic-upgrade-mode=plan "
+                      "or apply.";
+        else if (clusterId() <= 0 || idText != std::to_string(clusterId()))
+            m_errorMessage
+                    = "Elastic upgrades require a positive --cluster-id.";
+        else if (
+                seen.count(OptionElasticTargetVersion)
+                && !validElasticTarget(getString("elastic_target_version")))
+            m_errorMessage
+                    = "Use an exact X.Y.Z release for "
+                      "--elastic-target-version.";
+        else if (repeated || !m_extraArguments.empty())
+            m_errorMessage
+                    = "Elastic upgrades do not accept repeated or positional "
+                      "arguments.";
+        else if (!std::includes(
+                         allowed.begin(),
+                         allowed.end(),
+                         seen.begin(),
+                         seen.end()))
+            m_errorMessage = "Unsupported option for an elastic upgrade.";
+
+        if (!m_errorMessage.empty())
+        {
+            m_exitStatus = BadOptions;
+            return false;
+        }
     }
 
     return true;

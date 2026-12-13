@@ -234,6 +234,37 @@ mys9s cluster \\
 .TP
 .B \-\-upgrade-cluster
 Upgrade cluster packages while keeping the same major version.
+.PP
+For Elasticsearch and OpenSearch, specify a positive numeric
+.B \-\-cluster-id
+and
+.B \-\-elastic-upgrade-mode=plan
+to check readiness and list the node order without changing the cluster.
+Omit the target to find the latest supported release common to all nodes.
+Read the complete job log and confirm the target before applying.
+Use a controller that supports elastic upgrades.
+.PP
+Set
+.B \-\-elastic-upgrade-mode=apply
+to repeat the checks and perform the upgrade.
+Pin the reviewed release with
+.B \-\-elastic-target-version=X.Y.Z
+to avoid selecting a newer release if repositories change.
+Pass
+.B \-\-allow-downtime
+only if the plan reports downtime and an interruption is acceptable.
+Elastic upgrades require independently enrolled SSH host keys and backups,
+including an operator-managed OpenSearch security export for secured clusters.
+Node lists, scheduling, force and generic upgrade options are unsupported.
+
+.B ELASTIC EXAMPLE
+.nf
+s9s cluster \-\-upgrade-cluster \-\-cluster-id=42 \\
+    \-\-elastic-upgrade-mode=plan \-\-log \-\-wait
+s9s cluster \-\-upgrade-cluster \-\-cluster-id=42 \\
+    \-\-elastic-upgrade-mode=apply \-\-elastic-target-version=2.19.1 \\
+    \-\-log \-\-wait
+.fi
 
 .B EXAMPLE
 .nf

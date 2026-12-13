@@ -8818,6 +8818,37 @@ S9sRpcClient::availableUpgrades()
     return retval;
 }
 
+// An older controller could ignore the plan flag on another engine and
+// perform a real upgrade. Verify both identity and type before submission.
+bool
+S9sRpcClient::checkElasticUpgradeCluster(int clusterId)
+{
+    if (!getCluster("", clusterId))
+        return false;
+
+    S9sRpcReply info = reply();
+    if (!info.isOk())
+        return false;
+
+    const S9sVariantList clusters = info.clusters();
+    if (clusters.size() == 1)
+    {
+        S9sVariantMap    cluster = clusters[0].toVariantMap();
+        const S9sVariant id      = cluster["cluster_id"];
+        if ((id.isInt() || id.isULongLong()) && clusterId > 0
+            && id.toULongLong() == static_cast<ulonglong>(clusterId)
+            && cluster["cluster_type"].toString() == "ELASTIC")
+            return true;
+    }
+
+    m_priv->m_reply.clear();
+    m_priv->m_reply["request_status"] = "InvalidRequest";
+    m_priv->m_reply["error_string"]
+            = "Could not verify the requested cluster ID and ELASTIC type.";
+    S9sOptions::instance()->setExitStatus(S9sOptions::BadOptions);
+    return false;
+}
+
 /**
  * This function will create and send a job to upgrade the
  * software packages for the cluster.
@@ -8827,52 +8858,69 @@ S9sRpcClient::upgradeCluster()
 {
     S9sOptions    *options   = S9sOptions::instance();
     int            clusterId = options->clusterId();
-    S9sVariantList hosts     = options->nodes();
-    S9sString      upgradeToVersion = options->upgradeToVersion();
-    S9sString      method    = options->upgradeMethod();
-    bool           deleteOld = options->deleteOldNode();
-    int            upgradePort = options->upgradeTmpPort();
-    int            ucsPort   = options->ucsPort();
-    S9sString      version   = options->providerVersion();
+    S9sString      mode      = options->getString("elastic_upgrade_mode");
     S9sVariantMap  request   = composeRequest();
     S9sVariantMap  job       = composeJob();
-    S9sVariantMap  jobData   = composeJobData();
+    S9sVariantMap  jobData;
     S9sVariantMap  jobSpec;
     S9sString      uri = "/v2/jobs/";
     bool           retval;
 
+    if (!mode.empty())
+    {
+        if (!checkElasticUpgradeCluster(clusterId))
+            return false;
 
-    // The job_data describing the job itself.
-    jobData["clusterid"]  = clusterId;
-    if (hosts.size() != 0)
-    {
-        jobData["nodes"] = nodesField(hosts);
+        const S9sString target = options->getString("elastic_target_version");
+        jobData["elastic_upgrade_mode"] = mode;
+        jobData["allow_downtime"]       = options->getBool("allow_downtime");
+        if (!target.empty())
+            jobData["elastic_target_version"] = target;
+
+        if (!job.contains("title"))
+            job["title"] = mode == "plan" ? "Plan Elastic Upgrade"
+                                          : "Apply Elastic Upgrade";
     }
-    if (upgradeToVersion != "")
+    else
     {
-        jobData["upgrade_to_version"] = upgradeToVersion;
+        jobData                         = composeJobData();
+        S9sVariantList hosts            = options->nodes();
+        S9sString      upgradeToVersion = options->upgradeToVersion();
+        S9sString      method           = options->upgradeMethod();
+        bool           deleteOld        = options->deleteOldNode();
+        int            upgradePort      = options->upgradeTmpPort();
+        int            ucsPort          = options->ucsPort();
+        if (hosts.size() != 0)
+        {
+            jobData["nodes"] = nodesField(hosts);
+        }
+        if (upgradeToVersion != "")
+        {
+            jobData["upgrade_to_version"] = upgradeToVersion;
+        }
+        if (method != "")
+        {
+            jobData["upgrade_method"] = method;
+        }
+        if (deleteOld)
+            jobData["delete_old_node"] = deleteOld;
+        if (upgradePort != 0)
+            jobData["upgrade_tmp_port"] = upgradePort;
+        if (ucsPort != 0)
+            jobData["ucs_port"] = ucsPort;
+        if (options->preserveConfiguration())
+            jobData["preserve_configuration"] = true;
+        if (options->force())
+            jobData["force"] = true;
+        job["title"] = "Upgrade Cluster";
     }
-    if (method != "")
-    {
-        jobData["upgrade_method"] = method;
-    }
-    if (deleteOld)
-        jobData["delete_old_node"] = deleteOld;
-    if (upgradePort != 0)
-        jobData["upgrade_tmp_port"] = upgradePort;
-    if (ucsPort != 0)
-        jobData["ucs_port"] = ucsPort;
-    if (options->preserveConfiguration())
-        jobData["preserve_configuration"] = true;
-    if (options->force())
-        jobData["force"] = true;
+    jobData["clusterid"] = clusterId;
 
     // The jobspec describing the command.
     jobSpec["command"]    = "upgrade_cluster";
     jobSpec["job_data"]   = jobData;
 
     // The job instance describing how the job will be executed.
-    job["title"]          = "Upgrade Cluster";
     job["job_spec"]       = jobSpec;
 
     // The request describing we want to register a job instance.

@@ -3222,8 +3222,6 @@ UtS9sOptions::testElasticRestoreTimeoutMinutes()
     return true;
 }
 
-S9S_UNIT_TEST_MAIN(UtS9sOptions)
-
 bool
 UtS9sOptions::testElasticSecurity()
 {
@@ -3252,41 +3250,65 @@ UtS9sOptions::testElasticSecurity()
 bool
 UtS9sOptions::testElasticUpgrade()
 {
-    const auto parse = [](const char *action, const char *id, const char *mode,
-            const char *extra = "--log")
+    const auto parse = [](const char *action,
+                          const char *id,
+                          const char *mode,
+                          const char *extra)
     {
-        const char *argv[] = { "/bin/s9s", "cluster", action, id, mode,
-                               extra, "--wait", nullptr };
-        int argc = 7;
+        const char *argv[] = { "/bin/s9s", "cluster", action,   id,
+                               mode,       extra,     "--wait", nullptr };
+        int         argc   = 7;
         S9sOptions::uninit();
         return S9sOptions::instance()->readOptions(&argc, (char **)argv);
     };
     const char *upgrade = "--upgrade-cluster";
-    const char *id = "--cluster-id=42";
-    const char *plan = "--elastic-upgrade-mode=plan";
-    const char *apply = "--elastic-upgrade-mode=apply";
-    const char *target = "--elastic-target-version=2.19.1";
+    const char *id      = "--cluster-id=42";
+    const char *plan    = "--elastic-upgrade-mode=plan";
+    const char *apply   = "--elastic-upgrade-mode=apply";
+    const char *target  = "--elastic-target-version=2.19.1";
 
-    S9S_VERIFY(parse(upgrade, id, plan));
+    S9S_VERIFY(parse(upgrade, id, plan, "--log"));
+    S9S_VERIFY(S9sOptions::instance()->isLogRequested());
+    S9S_VERIFY(S9sOptions::instance()->isWaitRequested());
     S9S_VERIFY(parse(upgrade, id, apply, target));
+    S9S_COMPARE(
+            S9sOptions::instance()->getString("elastic_target_version"),
+            "2.19.1");
+    S9S_COMPARE(
+            S9sOptions::instance()->getString("elastic_upgrade_mode"),
+            "apply");
     S9S_VERIFY(parse(upgrade, id, apply, "--allow-downtime"));
-    S9S_VERIFY(!parse("--list", id, plan));
-    S9S_VERIFY(!parse(upgrade, id, target));
-    S9S_VERIFY(!parse(upgrade, id, "--allow-downtime"));
-    S9S_VERIFY(!parse(upgrade, id, "--elastic-upgrade-mode=preview"));
-    S9S_VERIFY(!parse(upgrade, "--cluster-name=test", apply));
-    S9S_VERIFY(!parse(upgrade, "--cluster-id=0", apply));
-    S9S_VERIFY(!parse(upgrade, "--cluster-id=42x", apply));
-    S9S_VERIFY(!parse(upgrade, "--cluster-id=4294967338", apply));
+    S9S_VERIFY(S9sOptions::instance()->getBool("allow_downtime"));
+    S9S_VERIFY(!parse("--list", id, plan, "--log"));
+    S9S_VERIFY(!parse(upgrade, id, target, "--log"));
+    S9S_VERIFY(!parse(upgrade, id, "--allow-downtime", "--log"));
+    S9S_VERIFY(!parse(upgrade, id, "--elastic-upgrade-mode=preview", "--log"));
+    S9S_VERIFY(!parse(upgrade, "--cluster-name=test", apply, "--log"));
+    S9S_VERIFY(!parse(upgrade, "--cluster-id=0", apply, "--log"));
+    S9S_VERIFY(!parse(upgrade, "--cluster-id=42x", apply, "--log"));
+    S9S_VERIFY(!parse(upgrade, "--cluster-id=4294967338", apply, "--log"));
 
-    for (const char *extra : { "--force", "--nodes=host1", "--upgrade-method=rolling",
-            "--upgrade-to-version=3.0.0", "--provider-version=2", "--delete-old-node",
-            "--preserve-configuration", "--upgrade-tmp-port=1111", "--ucs-port=1111",
-            "--schedule=tomorrow", "--cluster-id=44", "--elastic-upgrade-mode=apply",
-            "--elastic-target-version=", "--elastic-target-version=2.1",
-            "--elastic-target-version=2.1.0-beta", "--elastic-target-version=02.1.0",
-            "--elastic-target-version=0.1.0", "--elastic-target-version=1.1.1.1",
-            "--elastic-target-version=2.1.4294967296", "host1" })
+    for (const char *extra : { "--force",
+                               "--nodes=host1",
+                               "--upgrade-method=rolling",
+                               "--upgrade-to-version=3.0.0",
+                               "--provider-version=2",
+                               "--delete-old-node",
+                               "--preserve-configuration",
+                               "--upgrade-tmp-port=1111",
+                               "--ucs-port=1111",
+                               "--schedule=tomorrow",
+                               "--dry-run",
+                               "--cluster-id=44",
+                               "--elastic-upgrade-mode=apply",
+                               "--elastic-target-version=",
+                               "--elastic-target-version=2.1",
+                               "--elastic-target-version=2.1.0-beta",
+                               "--elastic-target-version=02.1.0",
+                               "--elastic-target-version=0.1.0",
+                               "--elastic-target-version=1.1.1.1",
+                               "--elastic-target-version=2.1.4294967296",
+                               "host1" })
     {
         S9S_VERIFY(!parse(upgrade, id, plan, extra));
     }
@@ -3294,3 +3316,5 @@ UtS9sOptions::testElasticUpgrade()
     S9sOptions::uninit();
     return true;
 }
+
+S9S_UNIT_TEST_MAIN(UtS9sOptions)

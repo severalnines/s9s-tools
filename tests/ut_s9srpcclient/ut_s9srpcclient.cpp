@@ -6668,53 +6668,61 @@ UtS9sRpcClient::testRestoreBackupElasticControllerVersion()
     return true;
 }
 
-S9S_UNIT_TEST_MAIN(UtS9sRpcClient)
-
 bool
 UtS9sRpcClient::testElasticUpgrade()
 {
     S9sOptions *options = S9sOptions::instance();
     options->m_options.clear();
-    options->m_options["cluster_id"] = 42;
-    options->m_options["upgrade_cluster"] = true;
+    options->m_options["cluster_id"]           = 42;
+    options->m_options["upgrade_cluster"]      = true;
     options->m_options["elastic_upgrade_mode"] = "plan";
 
-    const auto lookup = [](S9sRpcClientTester &client, S9sVariant id,
-            const char *type, const char *status = "Ok")
+    const auto lookup = [](S9sRpcClientTester &client,
+                           S9sVariant          id,
+                           const char         *type,
+                           bool                allowed)
     {
         S9sVariantMap cluster, reply;
-        cluster["cluster_id"] = id;
+        cluster["cluster_id"]   = id;
         cluster["cluster_type"] = type;
-        reply["request_status"] = status;
-        reply["cluster"] = cluster;
+        reply["request_status"] = allowed ? "Ok" : "AccessDenied";
+        reply["cluster"]        = cluster;
         client.setReplyFor("getClusterInfo", reply);
     };
 
-    for (int i = 0; i < 5; ++i)
+    const struct
+    {
+            S9sVariant  id;
+            const char *type;
+            bool        allowed;
+    } invalid[] = {
+        { 42, "MYSQL", true },     { 43, "ELASTIC", true },
+        { "42", "ELASTIC", true }, { 42, "ELASTIC", false },
+        { 42, "", true },
+    };
+    for (const auto &entry : invalid)
     {
         S9sRpcClientTester client;
-        switch (i)
-        {
-            case 0: lookup(client, 42, "MYSQL"); break;
-            case 1: lookup(client, 43, "ELASTIC"); break;
-            case 2: lookup(client, "42", "ELASTIC"); break;
-            case 3: lookup(client, 42, "ELASTIC", "AccessDenied"); break;
-            case 4: client.setCannedFailure("getClusterInfo", "offline"); break;
-        }
+        lookup(client, entry.id, entry.type, entry.allowed);
         S9S_VERIFY(!client.upgradeCluster());
         S9S_COMPARE(client.nRequests("createJobInstance"), 0);
         S9S_VERIFY(!client.reply().isOk());
     }
 
+    S9sRpcClientTester offline;
+    offline.setCannedFailure("getClusterInfo", "offline");
+    S9S_VERIFY(!offline.upgradeCluster());
+    S9S_COMPARE(offline.nRequests("createJobInstance"), 0);
+
     for (bool apply : { false, true })
     {
         S9sRpcClientTester client;
-        lookup(client, 42, "ELASTIC");
+        lookup(client, 42, "ELASTIC", true);
         if (apply)
         {
-            options->m_options["elastic_upgrade_mode"] = "apply";
+            options->m_options["elastic_upgrade_mode"]   = "apply";
             options->m_options["elastic_target_version"] = "2.19.1";
-            options->m_options["allow_downtime"] = true;
+            options->m_options["allow_downtime"]         = true;
         }
         S9S_VERIFY(client.upgradeCluster());
         S9S_COMPARE(client.uri(0), "/v2/clusters/");
@@ -6722,10 +6730,15 @@ UtS9sRpcClient::testElasticUpgrade()
         S9S_COMPARE(client.uri(1), "/v2/jobs/");
         S9sVariantMap payload = client.request("createJobInstance");
         S9S_COMPARE(payload["cluster_id"], 42);
-        S9S_COMPARE(payload.valueByPath("/job/job_spec/command").toString(), "upgrade_cluster");
-        S9sVariantMap data = payload.valueByPath("/job/job_spec/job_data").toVariantMap();
+        S9S_COMPARE(
+                payload.valueByPath("/job/job_spec/command").toString(),
+                "upgrade_cluster");
+        S9sVariantMap data
+                = payload.valueByPath("/job/job_spec/job_data").toVariantMap();
         S9S_COMPARE(data["clusterid"], 42);
-        S9S_COMPARE(data["elastic_upgrade_mode"].toString(), (apply ? "apply" : "plan"));
+        S9S_COMPARE(
+                data["elastic_upgrade_mode"].toString(),
+                (apply ? "apply" : "plan"));
         S9S_VERIFY(data["allow_downtime"].isBoolean());
         S9S_VERIFY(data["allow_downtime"].toBoolean() == apply);
         S9S_VERIFY(data.size() == (apply ? 4u : 3u));
@@ -6734,12 +6747,18 @@ UtS9sRpcClient::testElasticUpgrade()
     }
 
     options->m_options.clear();
-    options->m_options["cluster_id"] = 42;
+    options->m_options["cluster_id"]         = 42;
     options->m_options["upgrade_to_version"] = "16";
     S9sRpcClientTester legacy;
     S9S_VERIFY(legacy.upgradeCluster());
     S9S_COMPARE(legacy.uri(0), "/v2/jobs/");
-    S9S_COMPARE(legacy.lastPayload().valueByPath(JOB_DATA "upgrade_to_version").toString(), "16");
+    S9S_COMPARE(
+            legacy.lastPayload()
+                    .valueByPath(JOB_DATA "upgrade_to_version")
+                    .toString(),
+            "16");
     options->m_options.clear();
     return true;
 }
+
+S9S_UNIT_TEST_MAIN(UtS9sRpcClient)
