@@ -23,7 +23,9 @@ ROLE = dict(name="orders", revision="rev1", cluster_permissions=["monitor"],
             index_permissions=[dict(GROUP, has_field_or_document_security=False,
                                     allow_restricted_indices=False)],
             mapped_by=[], is_built_in=False, sections_not_shown=[])
-ROLES = dict(BASE, roles=[ROLE], total=1, role_mappings_state="enabled",
+CAPABILITIES = dict(verified_security_writes=True)
+CATALOG = dict(BASE, capabilities=CAPABILITIES, index_permissions=["read"], cluster_permissions=[])
+ROLES = dict(BASE, capabilities=CAPABILITIES, roles=[ROLE], total=1, role_mappings_state="enabled",
              role_mappings_with_role_templates=[])
 
 
@@ -96,7 +98,7 @@ class Elastic(unittest.TestCase):
         replacement.load_cert_chain(other, key)
 
         def select_cert(sock, hostname, original):
-            if server.change_pin and len(server.calls) >= 2:
+            if server.change_pin and len(server.calls) >= 3:
                 sock.context = replacement
 
         ctx.set_servername_callback(select_cert)
@@ -112,8 +114,18 @@ class Elastic(unittest.TestCase):
         cls.dumps.mkdir()
 
     def cli(self, args, answers=(), code=0, stdin=b"", human=False, common=None,
-            change_pin=False, reject_login=False):
-        self.server.calls, self.server.answers = [], list(answers)
+            change_pin=False, reject_login=False, gate=None):
+        reads = ("--list-users", "--list-roles", "--list-privileges")
+        edit = "--update-role" in args
+        write = not any(action in args for action in reads)
+        responses = list(answers)
+        if gate is not None:
+            self.assertTrue(write)
+            self.assertFalse(responses)
+            responses = [gate]
+        elif write and not edit:
+            responses.insert(0, CATALOG)
+        self.server.calls, self.server.answers = [], responses
         self.server.challenge = os.urandom(20).hex()
         self.server.change_pin, self.server.reject_login = change_pin, reject_login
         env = dict(os.environ, HOME=str(self.home), CMON_CLUSTER_ID="99",
@@ -137,15 +149,21 @@ class Elastic(unittest.TestCase):
         self.assertTrue(calls[1][1]["signature"])
         self.assertNotIn(calls[1][1]["signature"], output + proc.stderr.decode())
         self.assertEqual(calls[1][2], "session=" + LOGIN)
-        if change_pin or reject_login:
+        if reject_login:
             self.assertEqual(len(calls), 2)
             return json.loads(output)
+        if write:
+            probe = calls[2][1]
+            self.assertEqual(probe["operation"],
+                             "getElasticSecurityRoles" if edit else "getElasticSecurityCatalog")
+            self.assertEqual(set(probe), {"operation", "cluster_id", "request_created", "request_id"})
         for path, body, cookie in calls[2:]:
             self.assertEqual(path, "/v2/clusters/")
             self.assertEqual(cookie, "session=" + LOGIN)
             self.assertEqual(body["cluster_id"], 8)
         self.assertFalse(self.server.answers)
-        self.assertEqual(len(calls), 2 + max(1, len(answers)))
+        expected = 1 if gate is not None or change_pin else max(1, len(answers)) + int(write and not edit)
+        self.assertEqual(len(calls), 2 + expected)
         if human:
             return output
         result = json.loads(output)
@@ -331,8 +349,8 @@ class Elastic(unittest.TestCase):
                     self.cli(args, [dict(ROLES, vendor=vendor, roles=[record])], 8)
 
     def test_request_id(self):
-        for bad in (dict(omit_id=True), dict(request_id=None), dict(request_id="3"),
-                    dict(request_id=3.0), dict(request_id=False)):
+        for bad in (dict(omit_id=True), dict(request_id=None), dict(request_id="4"),
+                    dict(request_id=4.0), dict(request_id=False)):
             with self.subTest(bad=bad):
                 self.cli(["--delete-user", "--name=reader"], [dict(BASE, user_deleted=True, **bad)], 7)
 
@@ -362,6 +380,33 @@ class Elastic(unittest.TestCase):
         self.assertFalse(self.server.calls)
         self.cli(args, [dict(BASE, user_deleted=True)])
 
+    def test_controller_capability(self):
+        args = ["--delete-user", "--name=reader"]
+        for vendor in ("opensearch", "elasticsearch"):
+            legacy = dict(BASE, vendor=vendor, index_permissions=["read"], cluster_permissions=[])
+            # Reading an old controller must not be gated.
+            self.cli(["--list-privileges"], [legacy])
+            for caps in ({}, {"verified_security_writes": False}, {"verified_security_writes": 1},
+                         {"verified_security_writes": "true"}, {"verified_security_writes": None}):
+                with self.subTest(vendor=vendor, capabilities=caps):
+                    result = self.cli(args, gate=dict(legacy, capabilities=caps), code=2)
+                    self.assertEqual(result["refusal"], "verified_writes_required")
+            self.cli(args, gate=legacy, code=2)
+            self.cli(["--create-user", "--name=reader", "--roles=orders", "--password-stdin"],
+                     gate=legacy, code=2, stdin=(SECRET + "\n").encode())
+            self.cli(["--update-role", "--name=orders", "--index=orders-*:read",
+                      "--cluster-permissions=monitor", "--revision=rev1"],
+                     gate=dict(ROLES, vendor=vendor, capabilities={}), code=2)
+            current = dict(CATALOG, vendor=vendor)
+            self.assertIs(self.cli(["--list-privileges"], [current])
+                          ["capabilities"]["verified_security_writes"], True)
+        self.cli(args, gate=dict(CATALOG, request_status="AccessDenied"), code=3)
+        self.cli(args, gate=dict(CATALOG, request_status="ClusterNotFound"), code=4)
+        self.cli(args, gate=dict(CATALOG, omit_id=True), code=5)
+        self.cli(args, gate=dict(CATALOG, request_id=44), code=5)
+        self.cli(args, gate=dict(CATALOG, vendor="other"), code=8)
+        self.cli(args, gate=dict(CATALOG, security_state="disabled"), code=8)
+
     def test_fail_closed(self):
         args = ["--delete-user", "--name=reader"]
         self.cli(args, code=3, common=self.common[:-1]+["--controller-cert-sha256=" + "0"*64])
@@ -378,7 +423,7 @@ class Elastic(unittest.TestCase):
             self.assertFalse(self.server.calls)
         self.cli(args, [], 7)
         self.cli(args, [dict(BASE, request_status="Redirect")], 7)
-        body = json.dumps(dict(BASE, user_deleted=True, request_id=3)).encode()
+        body = json.dumps(dict(BASE, user_deleted=True, request_id=4)).encode()
         for status, length, raw in ((500, len(body), body), (200, len(body)+1, body),
                                     (200, len(body), body[:-1]+b"?"),
                                     (200, len(body)+20, body[:-1]+b',"user_deleted":true}')):
