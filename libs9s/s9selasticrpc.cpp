@@ -82,8 +82,6 @@ namespace
                         return false;
                     n = 0x10000 + ((n - 0xd800u) << 10u) + (low - 0xdc00);
                 }
-                if (n < 32 && n != 9 && n != 10 && n != 13)
-                    return false;
                 unsigned char utf8[4];
                 int           bytes = UTF8_putc(utf8, sizeof(utf8), n);
                 if (bytes <= 0)
@@ -114,6 +112,12 @@ namespace
                     case '"':
                     case '/':
                         out.push_back(p[-1]);
+                        break;
+                    case 'b':
+                        out.push_back('\b');
+                        break;
+                    case 'f':
+                        out.push_back('\f');
                         break;
                     case 'n':
                         out.push_back('\n');

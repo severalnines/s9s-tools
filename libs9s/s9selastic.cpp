@@ -429,6 +429,8 @@ namespace
         return groupsIn(role) == groupsIn(request);
     }
 
+    bool validSources(const Map &record, bool users, bool openSearch);
+
     bool confirmed(const Map &request, const Map &reply)
     {
         auto op = stringField(request, "operation");
@@ -449,9 +451,15 @@ namespace
                     != stringField(request, "name"))
             return false;
         if (user)
-            return sameStrings(
-                    field(record.toVariantMap(), "roles"),
-                    request.at("roles"));
+        {
+            const auto &account = record.toVariantMap();
+            return sameStrings(field(account, "roles"), request.at("roles"))
+                    && (!account.contains("role_grants")
+                        || validSources(
+                                account,
+                                true,
+                                stringField(reply, "vendor") == "opensearch"));
+        }
         return roleMatches(record.toVariantMap(), request);
     }
 
@@ -997,12 +1005,34 @@ namespace
                     result,
                     stringField(args, "filter"));
         auto code = writeResult(request, client.reply(), result);
-        // Some controllers default user_deleted to false after a lost
-        // acknowledgement. That does not prove that the user still exists.
-        if (code == S9sOptions::UnverifiedWrite
-            && field(result, "user_deleted") == false)
-            result.erase("user_deleted");
+        // A lost acknowledgement cannot establish that a user or role
+        // still exists, even if the controller supplied a default false.
+        if (code == S9sOptions::UnverifiedWrite)
+            for (auto key : { "user_deleted", "role_deleted" })
+                if (field(result, key) == false)
+                    result.erase(key);
         return code;
+    }
+
+    // The legacy JSON formatters escape quotes, backslashes, CR, LF and
+    // tab inside strings. Escape remaining controls here for both display
+    // modes. Leave the formatter's structural line breaks intact.
+    S9sString safeJson(const S9sString &json)
+    {
+        S9sString safe;
+        safe.reserve(json.size());
+        for (unsigned char c : json)
+        {
+            if (c == '\b')
+                safe += "\\b";
+            else if (c == '\f')
+                safe += "\\f";
+            else if ((c < 32 && c != '\n') || c == 127)
+                safe.aprintf("\\u%04x", static_cast<unsigned>(c));
+            else
+                safe.push_back(static_cast<char>(c));
+        }
+        return safe;
     }
 
     const char *outcome(Code code)
@@ -1045,7 +1075,7 @@ S9sBusinessLogic::executeElastic()
     {
         result["outcome"]   = outcome(code);
         result["exit_code"] = static_cast<int>(code);
-        puts(STR(result.toString()));
+        puts(STR(safeJson(result.toString())));
         return;
     }
     printf("Elastic security: %s\n", outcome(code));
@@ -1064,14 +1094,15 @@ S9sBusinessLogic::executeElastic()
                                attribute.first == "roles"
                                        ? "direct roles"
                                        : STR(attribute.first),
-                               STR(attribute.second.toJsonString(
+                               STR(safeJson(attribute.second.toJsonString(
                                        0,
-                                       S9sFormatNormal)));
+                                       S9sFormatNormal))));
             }
         }
         else
             printf("%s: %s\n",
                    STR(label),
-                   STR(entry.second.toJsonString(0, S9sFormatNormal)));
+                   STR(safeJson(
+                           entry.second.toJsonString(0, S9sFormatNormal))));
     }
 }

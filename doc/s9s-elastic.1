@@ -59,6 +59,12 @@ Show the controller's cluster and index permission catalog.
 .PP
 Add \fB\-\-name=\fINAME\fR to any inventory command for an exact match.
 Check incomplete and role_mappings_state before interpreting an empty result.
+.PP
+Each controller response, including headers, must fit within 16 MiB.
+Name filters apply locally. A create checks the full inventory in one
+response. If that response exceeds the limit, the CLI cannot verify absence
+and exits 5 without sending the create. An oversized response after sending
+a write leaves the outcome unverified (exit 7).
 .SH USERS
 Every user action requires \fB\-\-name=\fIUSER\fR.
 .TP
@@ -136,7 +142,7 @@ Invalid arguments or password input.
 .TP
 .B 7
 Unverified write or possible partial effect. An unverified deletion omits
-a false user_deleted flag because the account may already be gone.
+a false user_deleted or role_deleted flag because the target may be gone.
 Inspect current state before
 taking further action. A role assignment conflict can have the same reply
 as a lost acknowledgement.
