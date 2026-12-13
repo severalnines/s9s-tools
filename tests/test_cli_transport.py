@@ -27,11 +27,14 @@ class Controller(BaseHTTPRequestHandler):
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         operation = data["operation"]
-        self.server.seen.append((operation, self.connection.version()))
+        tls = isinstance(self.connection, ssl.SSLSocket)
+        self.server.seen.append((operation, self.connection.version() if tls else None))
         reply = {"request_status": "Ok"}
         if operation == "authenticateWithPassword":
             if data.get("password") != PASSWORD:
                 reply["request_status"] = "AccessDenied"
+        elif operation == "setcontent":
+            self.server.upload = data["content"]
         elif operation == "cat":
             reply["file_content"] = CONTENT
         elif operation == "getClusterInfo":
@@ -73,22 +76,28 @@ class TransportTest(unittest.TestCase):
         self.addCleanup(worker.join)
         self.addCleanup(self.server.shutdown)
 
-    def cli(self, *args):
+    def cli(self, *args, debug_print=False):
+        env = dict(PATH=os.environ["PATH"], HOME=str(self.root),
+                   S9S_USER_CONFIG=str(self.user), S9S_SYSTEM_CONFIG=str(self.system),
+                   S9S_DEBUG_SAVE_REQUEST_EXAMPLES=str(self.root))
+        if debug_print:
+            env["S9S_DEBUG_PRINT_REQUEST"] = "1"
+        else:
+            args += ("--print-request",)
         result = subprocess.run(
             [CLI, *args, "--cmon-user=operator", "--password=" + PASSWORD,
-             "--log-file=" + str(self.log), "--print-request"],
-            env=dict(PATH=os.environ["PATH"], HOME=str(self.root),
-                     S9S_USER_CONFIG=str(self.user), S9S_SYSTEM_CONFIG=str(self.system),
-                     S9S_DEBUG_SAVE_REQUEST_EXAMPLES=str(self.root)),
+             "--log-file=" + str(self.log)],
+            env=env,
             timeout=10, capture_output=True, text=True,
         )
-        diagnostics = result.stderr + self.log.read_text()
-        self.assertNotIn(PASSWORD, diagnostics + result.stdout)
-        self.assertNotIn(MARKER, diagnostics)
-        for path in self.root.glob("*.json"):
-            body = path.read_text()
-            self.assertNotIn(PASSWORD, body)
-            self.assertNotIn(MARKER, body)
+        outputs = {"stderr": result.stderr, "stdout": result.stdout}
+        if self.log.exists():
+            outputs["log"] = self.log.read_text()
+        outputs.update((p.name, p.read_text()) for p in self.root.glob("*.json"))
+        leaks = [name for name, body in outputs.items()
+                 if PASSWORD in body or (MARKER in body and
+                                         not (name == "stdout" and "--cat" in args))]
+        self.assertEqual(leaks, [])
         return result
 
     def plan(self):
@@ -114,6 +123,69 @@ class TransportTest(unittest.TestCase):
         self.plan()
         self.user.write_text(split + f"controller=https://127.0.0.1:{self.port}\n")
         self.plan()
+
+    def test_save_never_captures_upload(self):
+        self.user.write_text(f"[global]\ncontroller=https://127.0.0.1:{self.port}\n")
+        source = self.root / "upload.dat"
+        for debug_print, content in ((False, CONTENT), (True, MARKER + "\n")):
+            with self.subTest(debug_print=debug_print):
+                source.write_text(content)
+                self.server.upload = None
+                result = self.cli("tree", "--save", "/home/operator/data",
+                                  "--input-file=" + str(source),
+                                  "--verbose", "--print-json", debug_print=debug_print)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(self.server.upload, content)
+                self.assertNotIn(MARKER, result.stdout)
+                self.assertFalse(list(self.root.glob("*-setcontent-*.json")))
+
+    def test_split_transport_precedence(self):
+        # Simulate a URL saved alongside the split host. The stub refuses
+        # upgrades after the lookup, so the test never asks for a job.
+        plain = HTTPServer(("127.0.0.1", 0), Controller)
+        plain.seen = []
+        self.addCleanup(plain.server_close)
+        worker = threading.Thread(target=plain.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(plain.shutdown)
+        cases = [
+            # system, user, saved scheme, CLI flags, expected transport
+            ("controller_protocol=http", "", "http", (), "http"),
+            ("controller_protocol=http", "", "https", (), "reject"),
+            ("controller_protocol=https", "controller_protocol=http", "http", (), "http"),
+            ("controller_protocol=http", "controller_protocol=https", "http", (), "reject"),
+            ("rpc_tls=false", "", "http", (), "http"),
+            ("rpc_tls=false", "rpc_tls=true", "https", (), "https"),
+            ("rpc_tls=true", "rpc_tls=false", "https", (), "reject"),
+            ("rpc_tls=false", "", "https", ("--rpc-tls",), "https"),
+            ("", "rpc_tls=false", "https", ("--rpc-tls",), "https"),
+            ("", "rpc_tls=false", "http", ("--rpc-tls",), "reject"),
+            ("controller_protocol=http", "rpc_tls=true", "http", (), "https"),
+        ]
+        for system, user, scheme, flags, expected in cases:
+            with self.subTest(system=system, user=user, scheme=scheme, flags=flags):
+                for server in (plain, self.server):
+                    server.seen.clear()
+                target = self.server if expected == "https" else plain
+                self.system.write_text(
+                    f"[global]\ncontroller_port={target.server_port}\n{system}\n"
+                )
+                self.user.write_text(
+                    f"[global]\ncontroller_host_name=127.0.0.1\n{user}\n"
+                    f"controller={scheme}://127.0.0.1:{target.server_port}\n"
+                )
+                result = self.cli("cluster", "--upgrade-cluster", "--cluster-id=42",
+                                  "--elastic-upgrade-mode=plan", *flags)
+                self.assertEqual(result.returncode, 6)
+                if expected == "reject":
+                    self.assertIn("Conflicting controller", result.stderr)
+                    self.assertFalse(plain.seen or self.server.seen)
+                else:
+                    self.assertEqual([op for op, _ in target.seen],
+                                     ["authenticateWithPassword", "getClusterInfo"])
+                    self.assertTrue(all(bool(tls) == (expected == "https")
+                                        for _, tls in target.seen))
 
     def test_cat_output_without_captured_content(self):
         self.user.write_text(f"[global]\ncontroller=https://127.0.0.1:{self.port}\n")
