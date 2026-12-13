@@ -33,6 +33,7 @@ class UtS9sOptions : public S9sUnitTest
         bool testController();
         bool testDefaultControllerPort();
         bool testRpcTlsAllModes();
+        bool testElasticSecurity();
         bool testReadOptions01();
         bool testAlarmListHistory();
         bool testReadOptions02();
