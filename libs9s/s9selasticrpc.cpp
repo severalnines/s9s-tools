@@ -395,8 +395,8 @@ S9sRpcClient::authenticateElastic(const S9sString &pin)
 {
     m_priv->m_elasticPin    = pin;
     m_priv->m_authenticated = false;
-    auto        options     = S9sOptions::instance();
-    S9sRsaKey   key;
+    auto      options       = S9sOptions::instance();
+    S9sRsaKey key;
     if (!key.loadUnencryptedKey(options->privateKeyPath()))
     {
         m_priv->m_errorString = "Cannot load private key";

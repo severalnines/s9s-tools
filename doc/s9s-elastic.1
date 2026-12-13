@@ -14,9 +14,13 @@ s9s-elastic \- manage Elasticsearch and OpenSearch users and index roles
 .SH DESCRIPTION
 These commands use CMON's Elastic security RPCs. The operator is a
 ClusterControl user. The target is a database account or role.
-Use a controller with the CLUS-9946 and CLUS-9947 fixes before enabling writes.
-Older controllers can overwrite a user after an ambiguous lookup or report
-an unverified change as successful. The CLI cannot detect these server errors.
+For writes, connect directly to one controller. The CLI checks that
+capabilities.verified_security_writes is true on that cluster before each
+mutation. This requires a controller advertising the CLUS-9946 and CLUS-9947
+fixes. Older controllers can still serve inventory reads.
+If you see verified_writes_required, upgrade the controller before retrying.
+A shared certificate cannot identify the backend that will apply the write.
+Upgrade every backend before using shared routing.
 .PP
 Supply every option explicitly, using the exact spellings shown.
 The CLI ignores defaults from configuration files. Supply a positive numeric
@@ -106,7 +110,8 @@ partial effects. Never retry an ambiguous creation as an overwrite.
 Success or help.
 .TP
 .B 2
-Request refused, including a stale role revision or an in-use role.
+Request refused, including a controller without verified write support,
+a stale role revision or an in-use role.
 .TP
 .B 3
 Connection during authentication, certificate, key, login or permission failure.

@@ -81,6 +81,8 @@ namespace
              "file. Never pass it in argv.\n"
              "Use a trusted SHA-256 leaf certificate fingerprint (64 hex "
              "digits) and an RSA key.\n"
+             "Writes require a direct CMON endpoint advertising "
+             "verified_security_writes.\n"
              "Example action: --create-role --name=reader "
              "--index=orders-*:read\n"
              "Exit 7 means an unverified write. Inspect before retrying. See "
@@ -645,6 +647,7 @@ namespace
             break;
         case Shape::Capabilities:
             copy({ "http_encrypted",
+                   "verified_security_writes",
                    "password_writes",
                    "password_reset",
                    "api_key_invalidation",
@@ -875,16 +878,41 @@ namespace
     {
         Map query, selection;
         query["cluster_id"] = request.at("cluster_id");
-        query["operation"]  = "getElasticSecurityRoles";
+        const bool edit     = stringField(request, "operation")
+                == "updateElasticSecurityRole";
+        const char *probe  = edit ? "getElasticSecurityRoles"
+                                  : "getElasticSecurityCatalog";
+        query["operation"] = probe;
         if (!client.elasticRequest(query))
             return S9sOptions::ConnectionError;
+
+        // Never infer support from a version, another cluster, or a prior
+        // login. An unqualified controller can apply a write before we see its
+        // reply.
+        const auto &reply        = client.reply();
+        const auto &capabilities = field(reply, "capabilities");
+        const auto &verified
+                = field(capabilities.toVariantMap(),
+                        "verified_security_writes");
+        if (stringField(reply, "request_status") == "Ok"
+            && (!verified.isBoolean() || !verified.toBoolean()))
+        {
+            result["refusal"] = "verified_writes_required";
+            return S9sOptions::Failed;
+        }
         auto code = inventory(
-                client.reply(),
-                "getElasticSecurityRoles",
+                reply,
+                probe,
                 selection,
-                stringField(request, "name"));
+                edit ? stringField(request, "name") : S9sString());
         if (code != S9sOptions::ExitOk)
+        {
+            if (selection.contains("request_status"))
+                result["request_status"] = selection.at("request_status");
             return code;
+        }
+        if (!edit)
+            return S9sOptions::ExitOk;
         const auto &role
                 = selection.at("roles").toVariantList().front().toVariantMap();
         if (!validRole(role, true))
@@ -924,7 +952,7 @@ namespace
             return S9sOptions::AccessDenied;
         }
         auto op = stringField(request, "operation");
-        if (op == "updateElasticSecurityRole")
+        if (!read)
         {
             auto code = preflight(client, request, result);
             if (code != S9sOptions::ExitOk)
