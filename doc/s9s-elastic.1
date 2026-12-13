@@ -22,6 +22,13 @@ If you see verified_writes_required, upgrade the controller before retrying.
 A shared certificate cannot identify the backend that will apply the write.
 Upgrade every backend before using shared routing.
 .PP
+Before creating a user or role, the CLI checks the corresponding visible
+inventory and refuses an existing exact name or an incomplete inventory.
+This check and the subsequent write are separate operations. Serialize
+account and role creation with other administrators. Concurrent creation
+and hidden accounts or roles can defeat this check. Do not retry a create
+when the previous outcome is uncertain.
+.PP
 Supply every option explicitly, using the exact spellings shown.
 The CLI ignores defaults from configuration files. Supply a positive numeric
 cluster ID, an HTTPS hostname or IPv4 address with port, and an unencrypted
@@ -128,7 +135,9 @@ before transmission of a write.
 Invalid arguments or password input.
 .TP
 .B 7
-Unverified write or possible partial effect. Inspect current state before
+Unverified write or possible partial effect. An unverified deletion omits
+a false user_deleted flag because the account may already be gone.
+Inspect current state before
 taking further action. A role assignment conflict can have the same reply
 as a lost acknowledgement.
 .TP

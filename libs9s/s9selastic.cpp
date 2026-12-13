@@ -883,11 +883,16 @@ namespace
     Code preflight(S9sRpcClient &client, const Map &request, Map &result)
     {
         Map query, selection;
-        query["cluster_id"] = request.at("cluster_id");
-        const bool edit     = stringField(request, "operation")
-                == "updateElasticSecurityRole";
-        const char *probe  = edit ? "getElasticSecurityRoles"
-                                  : "getElasticSecurityCatalog";
+        query["cluster_id"]    = request.at("cluster_id");
+        const auto  operation  = stringField(request, "operation");
+        const bool  edit       = operation == "updateElasticSecurityRole";
+        const bool  createRole = operation == "createElasticSecurityRole";
+        const bool  createUser = operation == "createElasticSecurityUser";
+        const char *probe      = "getElasticSecurityCatalog";
+        if (createUser)
+            probe = "getElasticSecurityUsers";
+        else if (createRole || edit)
+            probe = "getElasticSecurityRoles";
         query["operation"] = probe;
         if (!client.elasticRequest(query))
             return S9sOptions::ConnectionError;
@@ -916,6 +921,23 @@ namespace
             if (selection.contains("request_status"))
                 result["request_status"] = selection.at("request_status");
             return code;
+        }
+        if (createUser || createRole)
+        {
+            // A named lookup can return an ambiguous 404. Corroborate
+            // absence in the complete visible inventory before any upsert.
+            // A concurrent creator can still race this check.
+            const auto &entries = selection.at(createUser ? "users" : "roles")
+                                          .toVariantList();
+            const auto  name    = stringField(request, "name");
+            for (const auto &entry : entries)
+            {
+                if (stringField(entry.toVariantMap(), "name") == name)
+                {
+                    result["refusal"] = "name_exists";
+                    return S9sOptions::Failed;
+                }
+            }
         }
         if (!edit)
             return S9sOptions::ExitOk;
@@ -974,7 +996,13 @@ namespace
                     op,
                     result,
                     stringField(args, "filter"));
-        return writeResult(request, client.reply(), result);
+        auto code = writeResult(request, client.reply(), result);
+        // Some controllers default user_deleted to false after a lost
+        // acknowledgement. That does not prove that the user still exists.
+        if (code == S9sOptions::UnverifiedWrite
+            && field(result, "user_deleted") == false)
+            result.erase("user_deleted");
+        return code;
     }
 
     const char *outcome(Code code)
