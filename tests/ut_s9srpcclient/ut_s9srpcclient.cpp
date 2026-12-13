@@ -18,6 +18,7 @@
  * along with s9s-tools. If not, see <http://www.gnu.org/licenses/>.
  */
 #include "ut_s9srpcclient.h"
+#include "s9sbusinesslogic.h"
 
 #include "s9snode.h"
 #include "s9soptions.h"
@@ -240,6 +241,9 @@ UtS9sRpcClient::runTest(
     PERFORM_TEST(testRegisterElasticsearchMessages, retval);
     PERFORM_TEST(testElasticVendorPrecheck, retval);
     PERFORM_TEST(testElasticUpgrade, retval);
+    PERFORM_TEST(testElasticLog, retval);
+    PERFORM_TEST(testElasticWait, retval);
+    PERFORM_TEST(testElasticRefusal, retval);
     PERFORM_TEST(testAddShardClickHouse,  retval);
     PERFORM_TEST(testRemoveShard,         retval);
     PERFORM_TEST(testEditShard,           retval);
@@ -6685,6 +6689,7 @@ UtS9sRpcClient::testElasticUpgrade()
         S9sVariantMap cluster, reply;
         cluster["cluster_id"]   = id;
         cluster["cluster_type"] = type;
+        cluster["elastic_upgrade_supported"] = true;
         reply["request_status"] = allowed ? "Ok" : "AccessDenied";
         reply["cluster"]        = cluster;
         client.setReplyFor("getClusterInfo", reply);
@@ -6724,7 +6729,12 @@ UtS9sRpcClient::testElasticUpgrade()
             options->m_options["elastic_target_version"] = "2.19.1";
             options->m_options["allow_downtime"]         = true;
         }
+        S9sVariantMap created;
+        created["request_status"] = "Ok";
+        created["job_id"] = 13;
+        client.setReplyFor("createJobInstance", created);
         S9S_VERIFY(client.upgradeCluster());
+        S9S_VERIFY(client.reply().isOk());
         S9S_COMPARE(client.uri(0), "/v2/clusters/");
         S9S_COMPARE(client.request("getClusterInfo")["cluster_id"], 42);
         S9S_COMPARE(client.uri(1), "/v2/jobs/");
@@ -6757,6 +6767,124 @@ UtS9sRpcClient::testElasticUpgrade()
                     .valueByPath(JOB_DATA "upgrade_to_version")
                     .toString(),
             "16");
+    options->m_options.clear();
+    return true;
+}
+
+bool
+UtS9sRpcClient::testElasticRefusal()
+{
+    struct Reporter : S9sBusinessLogic
+    {
+        using S9sBusinessLogic::maybeJobRegistered;
+    } reporter;
+    S9sOptions *options = S9sOptions::instance();
+    options->m_options.clear();
+    options->m_options["cluster_id"] = 42;
+    options->m_options["upgrade_cluster"] = true;
+    for (const char *mode : { "plan", "apply" })
+    {
+        options->m_options["elastic_upgrade_mode"] = mode;
+        for (int i = 0; i < 6; ++i)
+        {
+            options->setExitStatus(S9sOptions::ExitOk);
+            S9sRpcClientTester client;
+            S9sVariantMap cluster, reply;
+            cluster["cluster_id"] = 42;
+            cluster["cluster_type"] = i == 1 ? "MYSQL" : "ELASTIC";
+            if (i == 3)
+                cluster["elastic_upgrade_supported"] = "true";
+            if (i == 4)
+                cluster["elastic_upgrade_supported"] = false;
+            if (i == 5)
+                cluster["elastic_upgrade_supported"] = 1;
+            if (i)
+                reply["request_status"] = "Ok";
+            reply["cluster"] = cluster;
+            client.setReplyFor("getClusterInfo", reply);
+            const bool sent = client.upgradeCluster();
+            reporter.maybeJobRegistered(client, 42, sent);
+            S9S_VERIFY(!sent);
+            S9S_COMPARE(client.nRequests("createJobInstance"), 0);
+            S9S_COMPARE(options->exitStatus(), i ? S9sOptions::BadOptions : S9sOptions::Failed);
+            if (!i)
+            {
+                S9S_VERIFY(client.errorString().contains("getClusterInfo"));
+                S9S_VERIFY(client.errorString().contains("42"));
+            }
+        }
+    }
+    options->m_options.clear();
+    options->setExitStatus(S9sOptions::ExitOk);
+    return true;
+}
+
+bool
+UtS9sRpcClient::testElasticWait()
+{
+    S9sOptions *options = S9sOptions::instance();
+    options->m_options.clear();
+    options->m_options["elastic_upgrade_mode"] = "plan";
+    options->m_options["cluster_id"] = 42;
+    options->m_options["wait"] = true;
+    options->m_options["print_json"] = true;
+    for (const char *status : { "FAILED", "ABORTED" })
+    {
+        options->setExitStatus(S9sOptions::ExitOk);
+        S9sRpcClientTester client;
+        S9sVariantMap job, reply;
+        job["job_id"] = 13;
+        job["status"] = status;
+        reply["request_status"] = "Ok";
+        reply["job"] = job;
+        client.setReplyFor("getJobInstance", reply);
+        S9sBusinessLogic().waitForJob(42, 13, client);
+        S9S_COMPARE(options->exitStatus(), S9sOptions::JobFailed);
+        S9S_COMPARE(client.lastPayload()["cluster_id"], 42);
+    }
+    options->setExitStatus(S9sOptions::ExitOk);
+    options->m_options.clear();
+    return true;
+}
+
+bool
+UtS9sRpcClient::testElasticLog()
+{
+    S9sOptions *options = S9sOptions::instance();
+    options->m_options.clear();
+    options->m_options["elastic_upgrade_mode"] = "plan";
+    options->m_options["cluster_id"] = 42;
+    options->m_options["log"] = true;
+    options->m_options["wait"] = true;
+    S9sRpcClientTester client;
+    S9sVariantMap job, reply;
+    job["job_id"] = 13;
+    job["status"] = "FINISHED";
+    reply["request_status"] = "Ok";
+    reply["job"] = job;
+    client.setOnRequest([&](const S9sString &)
+    {
+        S9sVariantList page;
+        S9sVariantMap message;
+        if (client.nRequests("getJobLog") == 1)
+        {
+            message["message_text"] = "step";
+            for (int i = 0; i < 300; ++i)
+                page << message;
+        }
+        else
+        {
+            message["message_text"] = "ELASTIC_UPGRADE_PLAN target 2.19.1";
+            page << message;
+        }
+        reply["messages"] = page;
+        client.setReplyFor("getJobLog", reply);
+    });
+    S9sBusinessLogic().waitForJob(42, 13, client);
+    S9S_COMPARE(client.nRequests("getJobLog"), 2);
+    S9S_COMPARE(client.request("getJobLog")["cluster_id"], 42);
+    S9S_COMPARE(client.lastPayload()["cluster_id"], 42);
+    S9S_COMPARE(client.lastPayload()["offset"], 300);
     options->m_options.clear();
     return true;
 }

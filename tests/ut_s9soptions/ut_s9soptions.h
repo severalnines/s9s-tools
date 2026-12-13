@@ -35,6 +35,9 @@ class UtS9sOptions : public S9sUnitTest
         bool testRpcTlsAllModes();
         bool testElasticSecurity();
         bool testElasticUpgrade();
+        bool testClusterAll();
+        bool testElasticConfig();
+        bool testElasticDiagnostics();
         bool testReadOptions01();
         bool testAlarmListHistory();
         bool testReadOptions02();

@@ -75,6 +75,9 @@ class UtS9sRpcClient : public S9sUnitTest
         bool testRegisterElasticsearchMessages();
         bool testElasticVendorPrecheck();
         bool testElasticUpgrade();
+        bool testElasticLog();
+        bool testElasticWait();
+        bool testElasticRefusal();
         bool testAddShardClickHouse();
         bool testRemoveShard();
         bool testEditShard();
