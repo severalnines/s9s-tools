@@ -56,7 +56,7 @@ namespace
                 || text.contains("secret") || text.contains("private_key")
                 || text.contains("credential") || text.contains("rpc_key")
                 || text.contains("rpc_api_key") || text.contains("getconfig")
-                || text.contains("setconfig");
+                || text.contains("setconfig") || text.contains("file_content");
     }
 
     const S9sString AWS_CLOUD_PROVIDER = "aws";

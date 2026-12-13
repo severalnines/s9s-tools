@@ -888,7 +888,10 @@ S9sOptions::loadConfigFiles()
             const auto tls    = config->variableValue("rpc_tls");
             if (scheme.empty())
                 scheme = tls.empty() || tls.toBoolean() ? "https" : "http";
-            auto port = config->variableValue("controller_port");
+            // Match configuredControllerPort() before the saved URL is parsed.
+            auto port = m_userConfig.variableValue("controller_port");
+            if (port.empty())
+                port = m_systemConfig.variableValue("controller_port");
             if (port.empty())
                 port = std::to_string(DefaultControllerPort);
             const auto base = S9sString(scheme + "://" + host).toLower();
@@ -1027,7 +1030,7 @@ S9sOptions::setController(
                 STR(regexp[2]));
                 */
 
-        m_options["controller_protocol"] = regexp[1];
+        m_options["controller_protocol"] = regexp[1].toLower();
         myUrl = regexp[2];
     }
  
@@ -1128,7 +1131,7 @@ S9sOptions::controllerProtocol()
             retval = m_systemConfig.variableValue("controller_protocol");
     }
 
-    return retval;
+    return retval.toLower();
 }
 
 /**
