@@ -118,6 +118,8 @@ class Elastic(unittest.TestCase):
             change_pin=False, reject_login=False, gate=None):
         reads = ("--list-users", "--list-roles", "--list-privileges")
         edit = "--update-role" in args
+        create_user = "--create-user" in args
+        create_role = "--create-role" in args
         write = not any(action in args for action in reads)
         responses = list(answers)
         if gate is not None:
@@ -125,7 +127,14 @@ class Elastic(unittest.TestCase):
             self.assertFalse(responses)
             responses = [gate]
         elif write and not edit:
-            responses.insert(0, CATALOG)
+            if create_user:
+                responses.insert(0, dict(BASE, capabilities=CAPABILITIES, total=1,
+                                         role_mappings_state="not_applicable",
+                                         users=[dict(USER, name="reader_extra")]))
+            elif create_role:
+                responses.insert(0, dict(ROLES, roles=[dict(ROLE, name="orders2")]))
+            else:
+                responses.insert(0, CATALOG)
         self.server.calls, self.server.answers = [], responses
         self.server.challenge = os.urandom(20).hex()
         self.server.change_pin, self.server.reject_login = change_pin, reject_login
@@ -155,8 +164,12 @@ class Elastic(unittest.TestCase):
             return json.loads(output)
         if write:
             probe = calls[2][1]
-            self.assertEqual(probe["operation"],
-                             "getElasticSecurityRoles" if edit else "getElasticSecurityCatalog")
+            operation = "getElasticSecurityCatalog"
+            if edit or create_role:
+                operation = "getElasticSecurityRoles"
+            elif create_user:
+                operation = "getElasticSecurityUsers"
+            self.assertEqual(probe["operation"], operation)
             self.assertEqual(set(probe), {"operation", "cluster_id", "request_created", "request_id"})
         for path, body, cookie in calls[2:]:
             self.assertEqual(path, "/v2/clusters/")
@@ -248,6 +261,48 @@ class Elastic(unittest.TestCase):
         self.assertEqual(self.cli(delete, [partial], 7)["api_keys_invalidated"], 2)
         self.assertIn("api_keys_invalidated: 2", self.cli(delete, [partial], 7, human=True))
         self.cli(delete, [dict(BASE, request_status="AccessDenied")], 3)
+
+    def test_create_requires_clear_inventory(self):
+        user = ["--create-user", "--name=reader", "--roles=orders", "--password-stdin"]
+        role = ["--create-role", "--name=orders", "--index=orders-*:read"]
+        for vendor in ("elasticsearch", "opensearch"):
+            users = dict(BASE, vendor=vendor, capabilities=CAPABILITIES, total=1,
+                         role_mappings_state="enabled", users=[USER])
+            roles = dict(ROLES, vendor=vendor)
+            for action, present, collection, stdin in (
+                    (user, users, "users", (SECRET + "\n").encode()),
+                    (role, roles, "roles", b"")):
+                with self.subTest(vendor=vendor, collection=collection):
+                    result = self.cli(action, gate=present, code=2, stdin=stdin)
+                    self.assertEqual(result["refusal"], "name_exists")
+                    self.assertNotIn(collection, result)
+                for malformed in (dict(present, **{collection: []}),
+                                  dict(present, **{collection: [{}]}),
+                                  dict(present, role_mappings_state="unreachable")):
+                    with self.subTest(vendor=vendor, collection=collection, incomplete=True):
+                        self.cli(action, gate=malformed, code=8, stdin=stdin)
+                for status, code in (("ObjectNotFound", 4), ("AccessDenied", 3), ("TryAgain", 2)):
+                    with self.subTest(status=status):
+                        self.cli(action, gate=dict(present, request_status=status), code=code, stdin=stdin)
+
+    def test_unknown_deletion(self):
+        args = ["--delete-user", "--name=reader"]
+        for status in ("TryAgain", "UnknownError"):
+            reply = dict(BASE, request_status=status, user_deleted=False, api_keys_invalidated=2)
+            with self.subTest(status=status):
+                result = self.cli(args, [reply], 7)
+                self.assertNotIn("user_deleted", result)
+                self.assertEqual(result["api_keys_invalidated"], 2)
+                self.assertNotIn("user_deleted", self.cli(args, [reply], 7, human=True))
+        verified = self.cli(args, [dict(BASE, user_deleted=True)])
+        self.assertIs(verified["user_deleted"], True)
+
+    def test_wrong_direct_role_types(self):
+        args = ["--change-roles", "--name=reader", "--roles=123", "--expected-roles="]
+        for roles in ([123], [], ["123", 123], ["123", None]):
+            with self.subTest(roles=roles):
+                self.cli(args, [dict(BASE, user=dict(USER, roles=roles))], 7)
+        self.cli(args, [dict(BASE, user=dict(USER, roles=["123"]))])
 
     def test_role_changes(self):
         args = ["--name=orders", "--index=orders-*:read", "--cluster-permissions=monitor"]
