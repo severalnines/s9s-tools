@@ -953,6 +953,7 @@ class S9sOptions
      
     private:
         void checkController();
+        S9sString controllerSetting(const char *key) const;
         int configuredControllerPort();
         void printHelpGeneric();
         void printHelpCluster();

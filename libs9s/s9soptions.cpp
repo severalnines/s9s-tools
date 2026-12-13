@@ -884,8 +884,8 @@ S9sOptions::loadConfigFiles()
             if (url.empty() || host.empty())
                 return true;
             // User creation also saves controllerUrl(false).
-            auto       scheme = config->variableValue("controller_protocol");
-            const auto tls    = config->variableValue("rpc_tls");
+            auto       scheme = controllerSetting("controller_protocol");
+            const auto tls    = controllerSetting("rpc_tls");
             if (scheme.empty())
                 scheme = tls.empty() || tls.toBoolean() ? "https" : "http";
             // Match configuredControllerPort() before the saved URL is parsed.
@@ -1057,6 +1057,16 @@ S9sOptions::setController(
             STR(m_options["controller_path"].toString()));
 }
 
+// Resolve split settings before a saved controller URL can mask them.
+S9sString
+S9sOptions::controllerSetting(const char *key) const
+{
+    if (m_options.contains(key))
+        return getString(key);
+    const auto value = m_userConfig.variableValue(key);
+    return value.empty() ? m_systemConfig.variableValue(key) : value;
+}
+
 void
 S9sOptions::checkController()
 {
@@ -1118,20 +1128,8 @@ S9sOptions::controllerHostName()
 S9sString
 S9sOptions::controllerProtocol()
 {
-    S9sString  retval;
-    
     checkController();
-    if (m_options.contains("controller_protocol"))
-    {
-        retval = m_options.at("controller_protocol").toString();
-    } else {
-        retval = m_userConfig.variableValue("controller_protocol");
-
-        if (retval.empty())
-            retval = m_systemConfig.variableValue("controller_protocol");
-    }
-
-    return retval.toLower();
+    return controllerSetting("controller_protocol").toLower();
 }
 
 /**
@@ -8201,22 +8199,8 @@ S9sOptions::isWarning() const
 bool
 S9sOptions::useTls()
 {
-    S9sString retval;
-
-    if (controllerProtocol() == "https")
-        return true;
-
-    if (m_options.contains("rpc_tls"))
-    {
-        retval = m_options.at("rpc_tls").toString();
-    } else {
-        retval = m_userConfig.variableValue("rpc_tls");
-
-        if (retval.empty())
-            retval = m_systemConfig.variableValue("rpc_tls");
-    }
-
-    return retval.toBoolean();
+    return controllerProtocol() == "https"
+            || controllerSetting("rpc_tls").toBoolean();
 }
 /**
  * \returns a human readable error description stored inside the object.

@@ -14709,7 +14709,8 @@ S9sRpcClient::doExecuteRequest(
     bool         isJSonStream = false;
 
     const bool authentication
-            = uri.startsWith("/v2/auth") || sensitivePayload(payload);
+            = uri.startsWith("/v2/auth")
+            || request.contains("content") || sensitivePayload(payload);
     PRINT_LOG("Sending request to '%s'.", STR(uri));
     PRINT_VERBOSE("Preparing to send request.");
 
@@ -14970,7 +14971,8 @@ S9sRpcClient::printRequestJson(
     if (getenv("S9S_DEBUG_PRINT_REQUEST") != NULL)
 	    isPrintRequest = true;
 
-    if (isPrintRequest && !isBatch && !sensitivePayload(request.toString()))
+    if (isPrintRequest && !isBatch && !request.contains("content")
+        && !sensitivePayload(request.toString()))
     {
         bool            syntaxHighlight = options->useSyntaxHighlight();
         S9sFormatFlags  format  = S9sFormatIndent;
