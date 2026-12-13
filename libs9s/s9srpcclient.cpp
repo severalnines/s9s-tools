@@ -54,7 +54,9 @@ namespace
         const S9sString text = payload.toLower();
         return text.contains("password") || text.contains("token")
                 || text.contains("secret") || text.contains("private_key")
-                || text.contains("credential");
+                || text.contains("credential") || text.contains("rpc_key")
+                || text.contains("rpc_api_key") || text.contains("getconfig")
+                || text.contains("setconfig");
     }
 
     const S9sString AWS_CLOUD_PROVIDER = "aws";
@@ -14852,9 +14854,7 @@ S9sRpcClient::doExecuteRequest(
                 return false;
             } else if (m_priv->m_callbackFunction == 0)
             {
-                m_priv->m_errorString.sprintf(
-                        "Got JSon stream when expecting JSon object:\n%s.",
-                        STR(m_priv->m_jsonReply));
+                m_priv->m_errorString = "Expected a JSON object, got a stream.";
                 PRINT_ERROR("%s", STR(m_priv->m_errorString));
 
                 options->setExitStatus(S9sOptions::ConnectionError);
@@ -14912,10 +14912,9 @@ S9sRpcClient::doExecuteRequest(
             if (!authentication && options->isJsonRequested()
                 && options->isVerbose())
             {
-                printf("Reply: \n%s\n", STR(m_priv->m_jsonReply));
+                printf("Received %zu reply bytes.\n",
+                       m_priv->m_jsonReply.size());
             }
-
-            //PRINT_LOG("    reply: \n%s\n", STR(m_priv->m_jsonReply));
         }
     } else {
         m_priv->m_errorString.sprintf(
@@ -14932,9 +14931,6 @@ S9sRpcClient::doExecuteRequest(
     replyReceived = S9sDateTime::currentDateTime();
     if (!m_priv->m_reply.parse(STR(m_priv->m_jsonReply)))
     {
-        if (!authentication)
-            PRINT_VERBOSE("Error in reply: \n%s\n", STR(m_priv->m_jsonReply));
-
         m_priv->m_errorString.sprintf("Error parsing JSON reply.");
         options->setExitStatus(S9sOptions::ConnectionError);
         setError(m_priv->m_errorString);
@@ -14948,7 +14944,10 @@ S9sRpcClient::doExecuteRequest(
             m_priv->m_authenticated = false;
     }
 
-    if (!authentication)
+    // The parser can preserve Unicode escapes in keys. Omit ambiguous bodies.
+    if (!authentication && getenv("S9S_DEBUG_SAVE_REQUEST_EXAMPLES")
+        && !m_priv->m_jsonReply.contains("\\u")
+        && !sensitivePayload(m_priv->m_jsonReply))
         saveRequestAndReply(request, m_priv->m_reply);
     //printf("-> \n%s\n", STR(m_priv->m_reply.toString()));
     return true;

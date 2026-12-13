@@ -877,13 +877,25 @@ S9sOptions::loadConfigFiles()
             return true;
         for (auto *config : { &m_userConfig, &m_systemConfig })
         {
-            const bool url = !config->variableValue("controller").empty();
-            const bool host
-                    = !config->variableValue("controller_host_name").empty();
-            if (url && host)
-                PRINT_ERROR("Conflicting controller and controller_host_name.");
-            if (url || host)
-                return url != host;
+            const auto url  = config->variableValue("controller").toLower();
+            const auto host = config->variableValue("controller_host_name");
+            if (url.empty() && host.empty())
+                continue;
+            if (url.empty() || host.empty())
+                return true;
+            // User creation also saves controllerUrl(false).
+            auto       scheme = config->variableValue("controller_protocol");
+            const auto tls    = config->variableValue("rpc_tls");
+            if (scheme.empty())
+                scheme = tls.empty() || tls.toBoolean() ? "https" : "http";
+            auto port = config->variableValue("controller_port");
+            if (port.empty())
+                port = std::to_string(DefaultControllerPort);
+            const auto base = S9sString(scheme + "://" + host).toLower();
+            if (url == base || url == base + ":" + port)
+                return true;
+            PRINT_ERROR("Conflicting controller and controller_host_name.");
+            return false;
         }
         return true;
     };

@@ -3416,29 +3416,31 @@ UtS9sOptions::testElasticConfig()
     S9S_COMPARE(options->controllerPort(), 9512);
     S9S_VERIFY(options->useTls());
 
-    // Reproduce the saved URL added during user creation without creating a user.
-    char path[] = "/tmp/s9s-controllers-XXXXXX";
-    const int fd = mkstemp(path);
+    // Reproduce the saved URL added during user creation without creating a
+    // user.
+    char      path[] = "/tmp/s9s-controllers-XXXXXX";
+    const int fd     = mkstemp(path);
     S9S_VERIFY(fd >= 0);
     close(fd);
     struct TempFile
     {
-        const char *path;
-        ~TempFile() { unlink(path); }
+            const char *path;
+            ~TempFile() { unlink(path); }
     } temporary { path };
-    S9sConfigFile saved = options->m_userConfig;
-    const S9sString url = options->controllerUrl(false);
+    S9sConfigFile   saved = options->m_userConfig;
+    const S9sString url   = options->controllerUrl(false);
     S9S_COMPARE(url, "https://remote.example.invalid:9512");
-    for (const char *candidate : { url.c_str(), "https://remote.example.invalid:9513",
-            "https://other.example.invalid:9512" })
+    for (const char *candidate : { url.c_str(),
+                                   "https://remote.example.invalid:9513",
+                                   "https://other.example.invalid:9512" })
     {
         saved.setVariable("global", "controller", candidate);
         S9sString content;
         saved.build(content);
         S9S_VERIFY(S9sFile(path).writeTxtFile(content));
         S9sOptions::uninit();
-        options = S9sOptions::instance();
-        options->m_options["config_file"] = path;
+        options                                    = S9sOptions::instance();
+        options->m_options["config_file"]          = path;
         options->m_options["elastic_upgrade_mode"] = "plan";
         S9S_VERIFY(options->loadConfigFiles() == (url == candidate));
     }
