@@ -63,6 +63,7 @@ class S9sRpcClientPrivate
         bool            m_useTls;
         S9sString       m_errorString;
         S9sString       m_jsonReply;
+        S9sString       m_elasticPin;
         S9sRpcReply     m_reply;
         char           *m_buffer;
         size_t          m_bufferSize;

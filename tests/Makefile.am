@@ -2,6 +2,8 @@
 # Copyright (C) 2016 severalnines.com
 #
 
+EXTRA_DIST = ut_elastic_cli.py
+
 SUBDIRS =     	     \
 	ut_library       \
 	ut_s9sstring     \

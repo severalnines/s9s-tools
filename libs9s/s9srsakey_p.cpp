@@ -67,8 +67,7 @@ S9sRsaKeyPrivate::unRef()
  * Loads an RSA (private) key from a file.
  */
 bool
-S9sRsaKeyPrivate::loadFromFile(
-        const S9sString     &path)
+S9sRsaKeyPrivate::loadFromFile(const S9sString &path, bool prompt)
 {
     release();
 
@@ -89,7 +88,13 @@ S9sRsaKeyPrivate::loadFromFile(
     }
 
     m_rsa = 0;
-    m_rsa = PEM_read_bio_RSAPrivateKey (bio, &m_rsa, 0, 0);
+    // The noninteractive path must never prompt on the password pipe.
+    pem_password_cb *reject = [](char *, int, int, void *) { return -1; };
+    m_rsa                   = PEM_read_bio_RSAPrivateKey(
+            bio,
+            &m_rsa,
+            prompt ? nullptr : reject,
+            nullptr);
     BIO_free_all(bio);
     bio = 0;
 

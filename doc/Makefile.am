@@ -12,6 +12,7 @@ man_MANS =            \
 	s9s-user.1        \
 	s9s-group.1       \
 	s9s-account.1     \
+	s9s-elastic.1     \
 	s9s-maintenance.1 \
 	s9s-metatype.1    \
 	s9s-event.1       \

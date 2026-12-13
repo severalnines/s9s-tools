@@ -99,6 +99,12 @@ S9sRsaKey::loadKeyFromFile(
 }
 
 bool
+S9sRsaKey::loadUnencryptedKey(const S9sString &path)
+{
+    return m_priv->loadFromFile(path, false);
+}
+
+bool
 S9sRsaKey::generateKeyPair()
 {
     return m_priv->generateKeyPair();

@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <signal.h>
+#include <locale.h>
 
 #include <unistd.h>
 #include "s9srpcreply.h"
@@ -68,6 +69,21 @@ main(int argc, char **argv)
         sleep(1);
     }
     #endif
+
+    // Keep the dedicated credential path out of legacy config, state,
+    // command-line logging, and verbose request/reply handling.
+    if (argc > 1 && S9sString(argv[1]) == "elastic")
+    {
+        signal(SIGPIPE, SIG_IGN);
+        if (!options->readOptions(&argc, argv))
+            fprintf(stderr,
+                    "Invalid elastic options. See s9s elastic --help.\n");
+        else
+            businessLogic.executeElastic();
+        exitStatus = options->exitStatus();
+        S9sOptions::uninit();
+        return exitStatus;
+    }
 
     signal(SIGINT, intHandler);
 

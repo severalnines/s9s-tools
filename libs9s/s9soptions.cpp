@@ -8099,6 +8099,9 @@ S9sOptions::setExitStatus(
 bool
 S9sOptions::isVerbose() const
 {
+    if (isElasticOperation())
+        return false;
+
     char *variable;
     
     variable = getenv("S9S_VERBOSE");
@@ -8231,6 +8234,9 @@ S9sOptions::readOptions(
         char  *argv[])
 {
     bool retval = true;
+
+    if (*argc > 1 && S9sString(argv[1]) == "elastic")
+        return readElasticOptions(*argc, argv);
 
     // Reconstructing the command line from argv[]. This is used for debugging.
     m_allOptions = "";
@@ -8690,6 +8696,7 @@ S9sOptions::printHelpGeneric()
 "  %s COMMAND [OPTION...]\n"
 "\n"
 "Where COMMAND is:\n"
+"    elastic - to manage Elasticsearch and OpenSearch users and roles.\n"
 "    account - to manage accounts on clusters.\n"
 "      alarm - to manage alarms.\n"
 "     backup - to view, create and restore database backups.\n"

@@ -30,6 +30,7 @@ class S9sBusinessLogic
 {
     public:
         void execute();
+        void executeElastic();
 
         void waitForJob(
                 const int     clusterId,

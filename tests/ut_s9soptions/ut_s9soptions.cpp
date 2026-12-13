@@ -3227,10 +3227,16 @@ bool
 UtS9sOptions::testElasticSecurity()
 {
     const char *argv[] = {
-        "s9s", "elastic", "--list-users", "--cluster-id=8",
+        "s9s",
+        "elastic",
+        "--list-users",
+        "--cluster-id=8",
         "--controller=https://127.0.0.1:9501",
-        "--controller-cert-sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        "--user=admin", "--key-file=/tmp/cli.key", nullptr
+        ("--controller-cert-sha256="
+         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+        "--user=admin",
+        "--key-file=/tmp/cli.key",
+        nullptr
     };
     int argc = 8;
     S9sOptions::uninit();
