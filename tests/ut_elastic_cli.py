@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline CLI tests. Use disposable keys and a TLS server on loopback only."""
+import base64
 import hashlib
 import json
 import os
@@ -36,7 +37,18 @@ class Rpc(BaseHTTPRequestHandler):
         if self.path == "/v2/auth":
             data = {"request_status": "Ok", "request_id": body["request_id"]}
             if body["operation"] == "authenticate":
-                data["challenge"] = LOGIN
+                data["challenge"] = self.server.challenge
+            elif body["operation"] == "authenticateResponse":
+                self.server.signature.write_bytes(base64.b64decode(body["signature"]))
+                verified = subprocess.run(
+                    ["openssl", "dgst", "-sha256", "-verify", self.server.public,
+                     "-signature", self.server.signature],
+                    input=self.server.challenge.encode(), capture_output=True)
+                if (verified.returncode or self.headers.get("Cookie") != "session=" + LOGIN
+                        or self.server.reject_login):
+                    data["request_status"] = "AccessDenied"
+            else:
+                data["request_status"] = "InvalidRequest"
         elif not self.server.answers:
             return
         else:
@@ -44,6 +56,10 @@ class Rpc(BaseHTTPRequestHandler):
         if isinstance(data, bytes):
             self.connection.sendall(data)
             return
+        if not data.get("omit_id", False):
+            data = dict({"request_id": body["request_id"]}, **data)
+        else:
+            data = {k: v for k, v in data.items() if k != "omit_id"}
         raw = json.dumps(data).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(raw)))
@@ -66,6 +82,24 @@ class Elastic(unittest.TestCase):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(cert, key)
         server = cls.server = HTTPServer(("127.0.0.1", 0), Rpc)
+        cls.key = key
+        key.chmod(0o600)
+        server.signature, server.public = cls.home / "sig", cls.home / "pub"
+        subprocess.run(["openssl", "pkey", "-in", key, "-pubout", "-out", server.public],
+                       check=True)
+        # Rotate the leaf after successful authentication to exercise the
+        # pre-transmission failure on the next connection, not a login failure.
+        other = cls.home / "other"
+        subprocess.run(["openssl", "req", "-x509", "-key", key, "-subj", "/CN=other",
+                        "-out", other], check=True, stderr=subprocess.DEVNULL)
+        replacement = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        replacement.load_cert_chain(other, key)
+
+        def select_cert(sock, hostname, original):
+            if server.change_pin and len(server.calls) >= 2:
+                sock.context = replacement
+
+        ctx.set_servername_callback(select_cert)
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -77,8 +111,11 @@ class Elastic(unittest.TestCase):
         cls.dumps = cls.home / "debug"
         cls.dumps.mkdir()
 
-    def cli(self, args, answers=(), code=0, stdin=b"", human=False, common=None):
+    def cli(self, args, answers=(), code=0, stdin=b"", human=False, common=None,
+            change_pin=False, reject_login=False):
         self.server.calls, self.server.answers = [], list(answers)
+        self.server.challenge = os.urandom(20).hex()
+        self.server.change_pin, self.server.reject_login = change_pin, reject_login
         env = dict(os.environ, HOME=str(self.home), CMON_CLUSTER_ID="99",
                    CMON_CONTROLLER="http://127.0.0.1:1/untrusted",
                    S9S_VERBOSE="1", S9S_DEBUG_PRINT_REQUEST="1",
@@ -99,6 +136,10 @@ class Elastic(unittest.TestCase):
         self.assertEqual(calls[1][1]["operation"], "authenticateResponse")
         self.assertTrue(calls[1][1]["signature"])
         self.assertNotIn(calls[1][1]["signature"], output + proc.stderr.decode())
+        self.assertEqual(calls[1][2], "session=" + LOGIN)
+        if change_pin or reject_login:
+            self.assertEqual(len(calls), 2)
+            return json.loads(output)
         for path, body, cookie in calls[2:]:
             self.assertEqual(path, "/v2/clusters/")
             self.assertEqual(cookie, "session=" + LOGIN)
@@ -221,6 +262,101 @@ class Elastic(unittest.TestCase):
         self.cli(delete, [dict(BASE, role_deleted=True, request_id=42)], 7)
         self.cli(delete, [dict(BASE, role_deleted=True, password_changed=True)], 7)
 
+    def test_identity_and_revision_types(self):
+        role = ["--name=orders", "--index=orders-*:read", "--cluster-permissions=monitor"]
+        for identity in ({}, {"name": None}, {"name": 123}):
+            with self.subTest(identity=identity):
+                user = dict(identity, roles=["orders"])
+                self.cli(["--change-roles", "--name=reader", "--roles=orders",
+                          "--expected-roles="], [dict(BASE, user=user)], 7)
+            with self.subTest(role=identity):
+                record = {k: v for k, v in ROLE.items() if k != "name"}
+                self.cli(["--create-role", *role], [dict(BASE, role=dict(record, **identity))], 7)
+        for revision in ({}, {"revision": None}, {"revision": 7}, {"revision": ""}):
+            with self.subTest(revision=revision):
+                record = {k: v for k, v in ROLE.items() if k != "revision"}
+                self.cli(["--update-role", *role, "--revision=rev1"],
+                         [dict(ROLES, roles=[dict(record, **revision)])], 2)
+
+    def test_set_equivalence(self):
+        args = ["--create-role", "--name=orders", "--index=orders-*:read",
+                "--index=ledger-*:write", "--cluster-permissions=monitor"]
+        first = ROLE["index_permissions"][0]
+        second = dict(first, patterns=["ledger-*"], privileges=["write"])
+        for groups in ([second, first], [first, second, first],
+                       [dict(first, privileges=["read", "read"]), second]):
+            with self.subTest(groups=groups):
+                self.cli(args, [dict(BASE, role=dict(ROLE, index_permissions=groups))])
+        swapped = [dict(first, privileges=["write"]), dict(second, privileges=["read"])]
+        self.cli(args, [dict(BASE, role=dict(ROLE, index_permissions=swapped))], 7)
+        self.cli(["--list-users"], [dict(BASE, total=1, role_mappings_state="not_applicable",
+                                         users=[dict(USER, roles=["orders", "orders"])])])
+
+    def test_typed_inventory(self):
+        user = dict(USER, password_hash=SECRET, attributes={"credential": LOGIN},
+                    role_grants=[dict(role="orders", password=LOGIN,
+                                      sources=[dict(type="direct", password=SECRET)])])
+        users = dict(BASE, role_mappings_state="not_applicable", total=1, users=[user],
+                     capabilities=dict(unexpected=LOGIN, role_writes=dict(password=SECRET, create=True)))
+        for human in (False, True):
+            with self.subTest(human=human):
+                result = self.cli(["--list-users"], [users], human=human)
+                if not human:
+                    self.assertEqual(result["users"], [USER])
+                    self.assertEqual(result["capabilities"], {"role_writes": {"create": True}})
+        active = dict(mapping="ldap", enabled=True, is_built_in=False, rule="username is app",
+                      users=[], backend_roles=[], and_backend_roles=[], hosts=[])
+        disabled = dict(active, mapping="disabled", enabled=False)
+        args = ["--list-roles", "--name=orders"]
+        entry = dict(ROLE, mapped_by=[dict(active, token=LOGIN), disabled], secret=SECRET,
+                     index_permissions=[dict(ROLE["index_permissions"][0], password=SECRET)])
+        result = self.cli(args, [dict(ROLES, roles=[entry])])
+        self.assertEqual(result["roles"][0]["mapped_by"], [active, disabled])
+        self.assertEqual(result["roles"][0]["index_permissions"], ROLE["index_permissions"])
+        self.cli(args, [dict(ROLES, roles=[entry])], human=True)
+        self.cli(args, [dict(ROLES, role_mappings_with_role_templates=[{"secret": LOGIN}])], 8)
+
+    def test_mapping_fields(self):
+        for vendor in ("elasticsearch", "opensearch"):
+            mapping = dict(mapping="orders", enabled=True, is_built_in=False,
+                           rule="username is app" if vendor == "elasticsearch" else "",
+                           users=["app"] if vendor == "opensearch" else [], backend_roles=[],
+                           and_backend_roles=[], hosts=[])
+            args = ["--list-roles", "--name=orders"]
+            self.cli(args, [dict(ROLES, vendor=vendor, roles=[dict(ROLE, mapped_by=[mapping])])])
+            for item in ({"mapping": "orders"}, dict(mapping, enabled=1),
+                         dict(mapping, rule=None), dict(mapping, hosts=[LOGIN, {}])):
+                with self.subTest(vendor=vendor, mapping=list(item.keys())):
+                    record = dict(ROLE, mapped_by=[item])
+                    self.cli(args, [dict(ROLES, vendor=vendor, roles=[record])], 8)
+
+    def test_request_id(self):
+        for bad in (dict(omit_id=True), dict(request_id=None), dict(request_id="3"),
+                    dict(request_id=3.0), dict(request_id=False)):
+            with self.subTest(bad=bad):
+                self.cli(["--delete-user", "--name=reader"], [dict(BASE, user_deleted=True, **bad)], 7)
+
+    def test_missing_cluster(self):
+        for action in (["--list-users"], ["--delete-user", "--name=reader"]):
+            with self.subTest(action=action):
+                result = self.cli(action, [{"request_status": "ClusterNotFound"}], 4)
+                self.assertEqual(result["request_status"], "ClusterNotFound")
+
+    def test_key_and_login(self):
+        args = ["--delete-user", "--name=reader"]
+        self.cli(args, code=3, reject_login=True)
+        with self.subTest(change_pin=True):
+            self.cli(args, code=5, change_pin=True)
+        try:
+            for mode in (0o640, 0o604, 0o644):
+                with self.subTest(mode=mode):
+                    self.key.chmod(mode)
+                    self.cli(args, code=3)
+                    self.assertFalse(self.server.calls)
+        finally:
+            self.key.chmod(0o600)
+        self.cli(args, [dict(BASE, user_deleted=True)])
+
     def test_fail_closed(self):
         args = ["--delete-user", "--name=reader"]
         self.cli(args, code=3, common=self.common[:-1]+["--controller-cert-sha256=" + "0"*64])
@@ -237,7 +373,7 @@ class Elastic(unittest.TestCase):
             self.assertFalse(self.server.calls)
         self.cli(args, [], 7)
         self.cli(args, [dict(BASE, request_status="Redirect")], 7)
-        body = json.dumps(dict(BASE, user_deleted=True)).encode()
+        body = json.dumps(dict(BASE, user_deleted=True, request_id=3)).encode()
         for status, length, raw in ((500, len(body), body), (200, len(body)+1, body),
                                     (200, len(body), body[:-1]+b"?"),
                                     (200, len(body)+20, body[:-1]+b',"user_deleted":true}')):
