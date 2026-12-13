@@ -238,7 +238,7 @@ class Elastic(unittest.TestCase):
         self.assertEqual(self.server.calls[-1][1]["operation"], "resetElasticSecurityUserPassword")
         self.cli(reset, [dict(BASE, password_changed="true")], 7, data)
         change = ["--change-roles", "--name=reader", "--roles=", "--expected-roles=orders"]
-        self.cli(change, [dict(BASE, user=dict(USER, roles=[]))])
+        self.cli(change, [dict(BASE, user=dict(USER, roles=[], role_grants=[]))])
         sent = self.server.calls[-1][1]
         self.assertEqual(sent["operation"], "changeElasticSecurityUserRoles")
         self.assertEqual(sent["expected_roles"], ["orders"])
@@ -302,7 +302,44 @@ class Elastic(unittest.TestCase):
         for roles in ([123], [], ["123", 123], ["123", None]):
             with self.subTest(roles=roles):
                 self.cli(args, [dict(BASE, user=dict(USER, roles=roles))], 7)
-        self.cli(args, [dict(BASE, user=dict(USER, roles=["123"]))])
+        self.cli(args, [dict(BASE, user=dict(USER, roles=["123"]))], 7)
+        direct = dict(role="123", sources=[dict(type="direct")])
+        matching = dict(USER, roles=["123"], role_grants=[direct])
+        self.cli(args, [dict(BASE, user=matching)])
+        mapped = dict(role="orders", sources=[dict(type="mapping", mapping="ldap")])
+        self.cli(args, [dict(BASE, vendor="opensearch",
+                             user=dict(matching, role_grants=[mapped, direct]))])
+
+    def test_json_controls(self):
+        ignored = dict(BASE, password_changed=True, engine_reason="\b\f")
+        args = ["--reset-password", "--name=reader", "--password-stdin"]
+        result = self.cli(args, [ignored], stdin=(SECRET + "\n").encode())
+        self.assertNotIn("engine_reason", result)
+        value = "before\bmiddle\fafter\u001b[0m"
+        record = dict(USER, full_name=value)
+        reply = dict(BASE, role_mappings_state="not_applicable", total=1, users=[record])
+        for raw in (reply, self.unicode_controls(reply)):
+            with self.subTest(escaped=isinstance(raw, bytes)):
+                listed = self.cli(["--list-users"], [raw])
+                self.assertEqual(listed["users"][0]["full_name"], value)
+                human = self.cli(["--list-users"], [raw], human=True)
+                self.assertIn(r"before\bmiddle\fafter\u001b[0m", human)
+                self.assertFalse(any(c in human for c in ("\b", "\f", "\x1b")))
+
+    @staticmethod
+    def unicode_controls(reply):
+        body = json.dumps(dict(reply, request_id=3)).replace(r"\b", r"\u0008")
+        data = body.replace(r"\f", r"\u000c").encode()
+        return f"HTTP/1.1 200 OK\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data
+
+    def test_unknown_role_deletion(self):
+        args = ["--delete-role", "--name=orders"]
+        for status in ("UnknownError", "TryAgain"):
+            with self.subTest(status=status):
+                reply = dict(BASE, request_status=status, role_deleted=False)
+                self.assertNotIn("role_deleted", self.cli(args, [reply], 7))
+                self.assertNotIn("role_deleted", self.cli(args, [reply], 7, human=True))
+        self.assertIs(self.cli(args, [dict(BASE, role_deleted=True)])["role_deleted"], True)
 
     def test_role_changes(self):
         args = ["--name=orders", "--index=orders-*:read", "--cluster-permissions=monitor"]
