@@ -743,7 +743,7 @@ S9sOptions::createConfigFiles()
     if (!userDir.exists())
         return;
 
-    if (userFile.exists())
+    if (!configFile().empty() || userFile.exists())
         return;
 
     userFile.fprintf("[global]\n");
@@ -870,6 +870,24 @@ S9sOptions::loadConfigFiles()
     m_userConfig   = S9sConfigFile();
     m_systemConfig = S9sConfigFile();
 
+    const auto validController = [this]()
+    {
+        if (getString("elastic_upgrade_mode").empty()
+            || m_options.contains("controller"))
+            return true;
+        for (auto *config : { &m_userConfig, &m_systemConfig })
+        {
+            const bool url = !config->variableValue("controller").empty();
+            const bool host
+                    = !config->variableValue("controller_host_name").empty();
+            if (url && host)
+                PRINT_ERROR("Conflicting controller and controller_host_name.");
+            if (url || host)
+                return url != host;
+        }
+        return true;
+    };
+
     /*
      * If the user specified a config file name in the command line we load that
      * config file and nothing else.
@@ -908,7 +926,7 @@ S9sOptions::loadConfigFiles()
             return false;
         }
 
-        return true;
+        return validController();
     }
 
     /*
@@ -965,7 +983,7 @@ S9sOptions::loadConfigFiles()
         }
     }
 
-    return true;
+    return validController();
 }
 
 /**
@@ -1033,7 +1051,8 @@ S9sOptions::checkController()
     S9sString tmp;
 
     tmp = m_userConfig.variableValue("controller");
-    if (tmp.empty())
+    if (tmp.empty()
+        && m_userConfig.variableValue("controller_host_name").empty())
         tmp = m_systemConfig.variableValue("controller");
 
     // The built-in default has no port, so controllerPort() can tell the
@@ -1198,7 +1217,8 @@ S9sOptions::controllerUrl(
 S9sString
 S9sOptions::configFile() const
 {
-    return getString("config_file");
+    return m_options.contains("config_file") ? getString("config_file")
+                                             : getString("config-file");
 }
 
 /**

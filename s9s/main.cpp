@@ -106,10 +106,6 @@ main(int argc, char **argv)
   
     if (getenv("S9S_IGNORE_CONFIG") == NULL)
     {
-        if (options->getString("elastic_upgrade_mode").empty()
-            || options->configFile().empty())
-            options->createConfigFiles();
-
         if (!options->loadConfigFiles()
             && (!options->configFile().empty()
                 || !options->getString("elastic_upgrade_mode").empty()))
@@ -117,6 +113,10 @@ main(int argc, char **argv)
             options->setExitStatus(S9sOptions::BadOptions);
             goto finalize;
         }
+
+        if (options->getString("elastic_upgrade_mode").empty()
+            || options->configFile().empty())
+            options->createConfigFiles();
     }
 
     // We can create log files after the command line options are processed and

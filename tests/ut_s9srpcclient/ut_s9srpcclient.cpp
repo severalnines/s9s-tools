@@ -6683,20 +6683,22 @@ UtS9sRpcClient::testElasticUpgrade()
     S9S_VERIFY(mkdtemp(scratch) != nullptr);
     struct Home
     {
-        S9sString path;
-        bool hadHome;
-        S9sString previous;
-        ~Home()
-        {
-            if (hadHome)
-                setenv("HOME", previous.c_str(), 1);
-            else
-                unsetenv("HOME");
-            unlink((path + "/.s9s/s9s.state").c_str());
-            rmdir((path + "/.s9s").c_str());
-            rmdir(path.c_str());
-        }
-    } home { scratch, getenv("HOME") != nullptr, getenv("HOME") ? getenv("HOME") : "" };
+            S9sString path;
+            bool      hadHome;
+            S9sString previous;
+            ~Home()
+            {
+                if (hadHome)
+                    setenv("HOME", previous.c_str(), 1);
+                else
+                    unsetenv("HOME");
+                unlink((path + "/.s9s/s9s.state").c_str());
+                rmdir((path + "/.s9s").c_str());
+                rmdir(path.c_str());
+            }
+    } home { scratch,
+             getenv("HOME") != nullptr,
+             getenv("HOME") ? getenv("HOME") : "" };
     S9S_VERIFY(setenv("HOME", scratch, 1) == 0);
     S9S_VERIFY(mkdir((home.path + "/.s9s").c_str(), 0700) == 0);
     S9sFile state("~/.s9s/s9s.state");

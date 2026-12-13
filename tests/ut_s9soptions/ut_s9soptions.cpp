@@ -3415,19 +3415,19 @@ UtS9sOptions::testElasticConfig()
     S9S_VERIFY(options->useTls());
     S9sOptions::uninit();
     // Exercise the normal two-file lookup with both controller forms.
-    options = S9sOptions::instance();
-    const auto userFile = S9sOptions::sm_defaultUserConfigFileName;
+    options               = S9sOptions::instance();
+    const auto userFile   = S9sOptions::sm_defaultUserConfigFileName;
     const auto systemFile = S9sOptions::sm_defaultSystemConfigFileName;
-    S9sOptions::sm_defaultUserConfigFileName = S9sFile::fileExists(
-            "tests/s9s_configs/controller_split.conf")
+    S9sOptions::sm_defaultUserConfigFileName
+            = S9sFile::fileExists("tests/s9s_configs/controller_split.conf")
             ? "tests/s9s_configs/controller_split.conf"
             : "s9s_configs/controller_split.conf";
-    S9sOptions::sm_defaultSystemConfigFileName = S9sFile::fileExists(
-            "tests/s9s_configs/test_config_03.conf")
+    S9sOptions::sm_defaultSystemConfigFileName
+            = S9sFile::fileExists("tests/s9s_configs/test_config_03.conf")
             ? "tests/s9s_configs/test_config_03.conf"
             : "s9s_configs/test_config_03.conf";
-    const bool loaded = options->loadConfigFiles();
-    S9sOptions::sm_defaultUserConfigFileName = userFile;
+    const bool loaded                          = options->loadConfigFiles();
+    S9sOptions::sm_defaultUserConfigFileName   = userFile;
     S9sOptions::sm_defaultSystemConfigFileName = systemFile;
     S9S_VERIFY(loaded);
     S9S_COMPARE(options->controllerHostName(), "remote.example.invalid");

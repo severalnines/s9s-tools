@@ -47,11 +47,14 @@
 
 namespace
 {
-    bool sensitiveRequest(const S9sString &uri, const S9sVariantMap &request)
+    // Omit the entire exchange if credentials occur anywhere in the payload,
+    // including nested job data. Never print a partially redacted request.
+    bool sensitivePayload(const S9sString &payload)
     {
-        return uri.startsWith("/v2/auth") || request.contains("password")
-                || request.contains("new_password")
-                || request.contains("password_reset_token");
+        const S9sString text = payload.toLower();
+        return text.contains("password") || text.contains("token")
+                || text.contains("secret") || text.contains("private_key")
+                || text.contains("credential");
     }
 
     const S9sString AWS_CLOUD_PROVIDER = "aws";
@@ -14576,7 +14579,7 @@ S9sRpcClient::executeRequest(
     request["request_created"] = timeString;
     request["request_id"]      = ++m_priv->m_requestId;
     
-    if (printRequest && !sensitiveRequest(uri, request))
+    if (printRequest && !uri.startsWith("/v2/auth"))
         printRequestJson(request);
 
     while (true)
@@ -14587,7 +14590,8 @@ S9sRpcClient::executeRequest(
 
         retval = doExecuteRequest(uri, request, redirect);
             
-        if (retval && m_priv->m_reply.isRedirect())
+        if (retval && redirect == S9s::AllowRedirect
+            && m_priv->m_reply.isRedirect())
             m_priv->rememberRedirect();
 
         if (!retval || redirect != S9s::AllowRedirect)
@@ -14702,7 +14706,8 @@ S9sRpcClient::doExecuteRequest(
     size_t       payloadSize = 0;
     bool         isJSonStream = false;
 
-    const bool authentication = sensitiveRequest(uri, request);
+    const bool authentication
+            = uri.startsWith("/v2/auth") || sensitivePayload(payload);
     PRINT_LOG("Sending request to '%s'.", STR(uri));
     PRINT_VERBOSE("Preparing to send request.");
 
@@ -14966,7 +14971,7 @@ S9sRpcClient::printRequestJson(
     if (getenv("S9S_DEBUG_PRINT_REQUEST") != NULL)
 	    isPrintRequest = true;
 
-    if (isPrintRequest && !isBatch)
+    if (isPrintRequest && !isBatch && !sensitivePayload(request.toString()))
     {
         bool            syntaxHighlight = options->useSyntaxHighlight();
         S9sFormatFlags  format  = S9sFormatIndent;
