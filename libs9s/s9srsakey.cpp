@@ -20,6 +20,11 @@
 #include "s9srsakey.h"
 #include "s9srsakey_p.h"
 #include "s9sfile.h"
+#include <fcntl.h>
+#include <memory>
+#include <openssl/pem.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 S9sRsaKey::S9sRsaKey() :
     m_priv(new S9sRsaKeyPrivate)
@@ -101,7 +106,28 @@ S9sRsaKey::loadKeyFromFile(
 bool
 S9sRsaKey::loadUnencryptedKey(const S9sString &path)
 {
-    return m_priv->loadFromFile(path, false);
+    // Use the exact object we validate, even if the pathname is replaced.
+    // Do not block on a FIFO or let PEM prompt on the database password pipe.
+    m_priv->release();
+    int fd = open(STR(path), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+    if (fd < 0)
+        return false;
+    std::unique_ptr<BIO, decltype(&BIO_free)> bio(
+            BIO_new_fd(fd, BIO_CLOSE),
+            BIO_free);
+    if (!bio)
+    {
+        close(fd);
+        return false;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid()
+        || (static_cast<unsigned>(st.st_mode) & 0077u) != 0)
+        return false;
+    pem_password_cb *reject = [](char *, int, int, void *) { return -1; };
+    m_priv->m_rsa
+            = PEM_read_bio_RSAPrivateKey(bio.get(), nullptr, reject, nullptr);
+    return m_priv->isValid();
 }
 
 bool

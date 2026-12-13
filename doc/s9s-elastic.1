@@ -21,7 +21,11 @@ an unverified change as successful. The CLI cannot detect these server errors.
 Supply every option explicitly, using the exact spellings shown.
 The CLI ignores defaults from configuration files. Supply a positive numeric
 cluster ID, an HTTPS hostname or IPv4 address with port, and an unencrypted
-RSA private key readable only by the operator. The SHA-256 fingerprint
+RSA private key. Use a regular file owned by the invoking user, with no
+group or other permissions (mode 0600 or 0400). Symbolic links are refused.
+The CLI takes the path literally. Use "$HOME/.s9s/admin.key" in a shell
+to expand your home directory instead of passing a literal tilde.
+The SHA-256 fingerprint
 of the trusted controller leaf certificate is 64 hex digits without separators.
 Obtain the certificate through a trusted channel. The CLI checks this exact pin
 before authentication and each RPC, without a fallback endpoint, redirect
@@ -111,7 +115,8 @@ Connection during authentication, certificate, key, login or permission failure.
 Target missing from visible inventory or reported missing by CMON.
 .TP
 .B 5
-Read or edit preflight communication failure.
+Read or preflight communication failure, or a connection or pin failure
+before transmission of a write.
 .TP
 .B 6
 Invalid arguments or password input.

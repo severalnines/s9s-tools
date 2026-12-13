@@ -131,7 +131,7 @@ class Elastic(unittest.TestCase):
         calls = self.server.calls
         if not calls:
             self.assertIn(code, [3, 6])
-            return
+            return json.loads(output) if output else None
         self.assertEqual(calls[0][1]["username"], "admin")
         self.assertEqual(calls[1][1]["operation"], "authenticateResponse")
         self.assertTrue(calls[1][1]["signature"])
@@ -351,10 +351,15 @@ class Elastic(unittest.TestCase):
             for mode in (0o640, 0o604, 0o644):
                 with self.subTest(mode=mode):
                     self.key.chmod(mode)
-                    self.cli(args, code=3)
+                    result = self.cli(args, code=3)
+                    self.assertEqual(result["refusal"], "invalid_private_key")
                     self.assertFalse(self.server.calls)
         finally:
             self.key.chmod(0o600)
+        alias = self.home / "linked"
+        alias.symlink_to(self.key)
+        self.cli(args, code=3, common=self.common[:2] + ["--key-file=" + str(alias)] + self.common[3:])
+        self.assertFalse(self.server.calls)
         self.cli(args, [dict(BASE, user_deleted=True)])
 
     def test_fail_closed(self):

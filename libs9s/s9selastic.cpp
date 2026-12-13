@@ -357,16 +357,35 @@ namespace
         return true;
     }
 
+    using Names            = std::set<S9sString>;
+    using PermissionGroups = std::set<std::pair<Names, Names>>;
+
+    Names namesIn(const S9sVariant &list)
+    {
+        Names names;
+        for (const auto &entry : list.toVariantList())
+            names.insert(entry.toString());
+        return names;
+    }
+
     bool sameStrings(const S9sVariant &a, const S9sVariant &b)
     {
-        if (!stringList(a) || !stringList(b))
-            return false;
-        std::multiset<std::string> first, second;
-        for (const auto &v : a.toVariantList())
-            first.insert(v.toString());
-        for (const auto &v : b.toVariantList())
-            second.insert(v.toString());
-        return first == second;
+        return stringList(a) && stringList(b) && namesIn(a) == namesIn(b);
+    }
+
+    // CMON ignores order and repetition, but preserves which privileges
+    // belong to which set of index patterns.
+    PermissionGroups groupsIn(const Map &role)
+    {
+        PermissionGroups groups;
+        for (const auto &item : role.at("index_permissions").toVariantList())
+        {
+            const auto &group = item.toVariantMap();
+            groups.emplace(
+                    namesIn(group.at("patterns")),
+                    namesIn(group.at("privileges")));
+        }
+        return groups;
     }
 
     bool validRole(const Map &role, bool editable)
@@ -405,19 +424,7 @@ namespace
                     role.at("cluster_permissions"),
                     request.at("cluster_permissions")))
             return false;
-        const auto &wanted = request.at("index_permissions").toVariantList();
-        const auto &found  = role.at("index_permissions").toVariantList();
-        if (found.size() != wanted.size())
-            return false;
-        for (size_t i = 0; i < wanted.size(); ++i)
-        {
-            const auto &left  = wanted[i].toVariantMap();
-            const auto &right = found[i].toVariantMap();
-            for (auto key : { "patterns", "privileges" })
-                if (!sameStrings(left.at(key), right.at(key)))
-                    return false;
-        }
-        return true;
+        return groupsIn(role) == groupsIn(request);
     }
 
     bool confirmed(const Map &request, const Map &reply)
@@ -436,7 +443,8 @@ namespace
         bool        user   = request.contains("roles");
         const auto &record = field(reply, user ? "user" : "role");
         if (!record.isVariantMap()
-            || field(record.toVariantMap(), "name") != request.at("name"))
+            || stringField(record.toVariantMap(), "name")
+                    != stringField(request, "name"))
             return false;
         if (user)
             return sameStrings(
@@ -479,6 +487,7 @@ namespace
                             "AccessDenied",
                             "InvalidRequest",
                             "ObjectNotFound",
+                            "ClusterNotFound",
                             "UnknownError",
                             "AuthRequired" })
             if (status == known)
@@ -520,7 +529,7 @@ namespace
             return S9sOptions::UnverifiedWrite;
         if (status == "AccessDenied" || status == "AuthRequired")
             return S9sOptions::AccessDenied;
-        if (status == "ObjectNotFound")
+        if (status == "ObjectNotFound" || status == "ClusterNotFound")
             return S9sOptions::NotFound;
         if (status == "InvalidRequest"
             || (status == "TryAgain" && result.contains("refusal")))
@@ -528,7 +537,157 @@ namespace
         return S9sOptions::UnverifiedWrite;
     }
 
-    bool validSources(const Map &record, bool users)
+    // Project each response object before rendering it. Unknown fields can be
+    // credentials, and even a familiar field may contain an unexpected object.
+    enum class Shape
+    {
+        User,
+        Role,
+        Grant,
+        Source,
+        Mapping,
+        Group,
+        Capabilities,
+        RoleWrites
+    };
+
+    Map project(const Map &input, Shape shape, bool &complete)
+    {
+        Map  result;
+        auto copy = [&](std::initializer_list<const char *> keys,
+                        bool (*valid)(const S9sVariant &))
+        {
+            for (auto key : keys)
+            {
+                if (!input.contains(key))
+                    continue;
+                if (valid(input.at(key)))
+                    result[key] = input.at(key);
+                else
+                    complete = false;
+            }
+        };
+        auto objects = [&](const char *key, Shape child)
+        {
+            const auto &values = field(input, key);
+            if (!values.isVariantList())
+            {
+                complete = false;
+                return;
+            }
+            List clean;
+            for (const auto &entry : values.toVariantList())
+            {
+                if (!entry.isVariantMap())
+                    complete = false;
+                else
+                    clean.push_back(
+                            project(entry.toVariantMap(), child, complete));
+            }
+            result[key] = clean;
+        };
+        auto text = [](const S9sVariant &v) { return v.isString(); };
+        auto flag = [](const S9sVariant &v) { return v.isBoolean(); };
+        switch (shape)
+        {
+        case Shape::User:
+            copy({ "name",
+                   "description",
+                   "write_protection",
+                   "full_name",
+                   "email" },
+                 text);
+            copy({ "enabled",
+                   "is_built_in",
+                   "is_clustercontrol_account",
+                   "is_bootstrap_admin" },
+                 flag);
+            copy({ "roles", "backend_roles" }, stringList);
+            objects("role_grants", Shape::Grant);
+            break;
+        case Shape::Role:
+            copy({ "name",
+                   "description",
+                   "write_protection",
+                   "update_protection",
+                   "update_protection_message" },
+                 text);
+            // Revision is optional on reads. A missing or invalid value always
+            // blocks editing.
+            if (textValue(stringField(input, "revision")))
+                result["revision"] = input.at("revision");
+            copy({ "is_built_in",
+                   "grants_security_admin",
+                   "has_sections_not_shown" },
+                 flag);
+            copy({ "cluster_permissions", "sections_not_shown" }, stringList);
+            objects("index_permissions", Shape::Group);
+            objects("mapped_by", Shape::Mapping);
+            break;
+        case Shape::Grant:
+            copy({ "role" }, text);
+            objects("sources", Shape::Source);
+            break;
+        case Shape::Source:
+            copy({ "type", "mapping", "matched_by", "matched_value" }, text);
+            break;
+        case Shape::Mapping:
+            copy({ "mapping", "rule" }, text);
+            copy({ "enabled", "is_built_in" }, flag);
+            copy({ "users", "backend_roles", "and_backend_roles", "hosts" },
+                 stringList);
+            break;
+        case Shape::Group:
+            copy({ "patterns", "privileges" }, stringList);
+            copy({ "allow_restricted_indices",
+                   "has_field_or_document_security" },
+                 flag);
+            break;
+        case Shape::Capabilities:
+            copy({ "http_encrypted",
+                   "password_writes",
+                   "password_reset",
+                   "api_key_invalidation",
+                   "user_enable_disable" },
+                 flag);
+            if (input.contains("role_writes"))
+            {
+                const auto &writes = input.at("role_writes");
+                if (!writes.isVariantMap())
+                    complete = false;
+                else
+                    result["role_writes"] = project(
+                            writes.toVariantMap(),
+                            Shape::RoleWrites,
+                            complete);
+            }
+            break;
+        case Shape::RoleWrites:
+            copy({ "create", "update", "delete" }, flag);
+            break;
+        }
+        return result;
+    }
+
+    bool validMapping(const Map &entry, bool openSearch)
+    {
+        if (!field(entry, "enabled").isBoolean()
+            || !field(entry, "is_built_in").isBoolean()
+            || !field(entry, "rule").isString())
+            return false;
+        // CMON emits all four holder lists and a rule for both engines.
+        // OpenSearch mappings cannot be disabled and have no rule text.
+        for (auto key :
+             { "users", "backend_roles", "and_backend_roles", "hosts" })
+            if (!stringList(field(entry, key))
+                || (!openSearch && !entry.at(key).toVariantList().empty()))
+                return false;
+        return !openSearch
+                || (entry.at("enabled").toBoolean()
+                    && entry.at("rule").toString().empty());
+    }
+
+    bool validSources(const Map &record, bool users, bool openSearch)
     {
         const auto &entries
                 = field(record, users ? "role_grants" : "mapped_by");
@@ -543,6 +702,8 @@ namespace
             const auto &entry = item.toVariantMap();
             auto        label = stringField(entry, users ? "role" : "mapping");
             if (!textValue(label) || !seen.insert(label).second)
+                return false;
+            if (!users && !validMapping(entry, openSearch))
                 return false;
             if (users)
             {
@@ -576,19 +737,45 @@ namespace
         {
             if (status == "AccessDenied" || status == "AuthRequired")
                 return S9sOptions::AccessDenied;
-            if (status == "ObjectNotFound")
+            if (status == "ObjectNotFound" || status == "ClusterNotFound")
+            {
+                result["request_status"] = status;
                 return S9sOptions::NotFound;
+            }
             return S9sOptions::Failed;
         }
         auto vendor   = stringField(reply, "vendor");
         bool complete = vendorKnown(reply)
                 && stringField(reply, "security_state") == "enabled";
-        for (auto key : { "vendor",
-                          "security_state",
-                          "capabilities",
-                          "role_mappings_state" })
-            if (reply.contains(key))
-                result[key] = reply.at(key);
+        if (vendorKnown(reply))
+            result["vendor"] = vendor;
+        for (const auto key : { "security_state", "role_mappings_state" })
+        {
+            if (!reply.contains(key))
+                continue;
+            auto value = stringField(reply, key);
+            for (const auto known : { "enabled",
+                                      "disabled",
+                                      "not_applicable",
+                                      "unreachable",
+                                      "not_read",
+                                      "refused",
+                                      "unknown",
+                                      "rejected_credentials" })
+                if (value == known)
+                    result[key] = known;
+        }
+        if (reply.contains("capabilities"))
+        {
+            const auto &caps = reply.at("capabilities");
+            if (!caps.isVariantMap())
+                complete = false;
+            else
+                result["capabilities"] = project(
+                        caps.toVariantMap(),
+                        Shape::Capabilities,
+                        complete);
+        }
         if (vendor == "opensearch")
             result["visibility"]
                     = "Hidden entries are omitted. Mapped grants show resolved "
@@ -624,7 +811,7 @@ namespace
             {
                 const auto &templates
                         = field(reply, "role_mappings_with_role_templates");
-                if (!templates.isVariantList())
+                if (!stringList(templates))
                     complete = false;
                 else
                 {
@@ -660,13 +847,16 @@ namespace
                         continue;
                     }
                     if (!names.insert(name).second
-                        || !validSources(record, users)
+                        || !validSources(record, users, vendor == "opensearch")
                         || !(users ? stringList(field(record, "roles"))
                                    : validRole(record, false)))
                         complete = false;
                     if (filter.empty() || name == filter)
                     {
-                        visible.push_back(record);
+                        visible.push_back(
+                                project(record,
+                                        users ? Shape::User : Shape::Role,
+                                        complete));
                         found = true;
                     }
                 }
@@ -702,7 +892,7 @@ namespace
             result["refusal"] = "protected_or_restricted";
             return S9sOptions::AccessDenied;
         }
-        if (field(role, "revision") != request.at("revision"))
+        if (stringField(role, "revision") != stringField(request, "revision"))
         {
             result["refusal"] = "changed";
             return S9sOptions::Failed;
@@ -728,7 +918,11 @@ namespace
                 "",
                 true);
         if (!client.authenticateElastic(stringField(args, "pin")))
+        {
+            if (client.errorString() == "Cannot load private key")
+                result["refusal"] = "invalid_private_key";
             return S9sOptions::AccessDenied;
+        }
         auto op = stringField(request, "operation");
         if (op == "updateElasticSecurityRole")
         {
@@ -736,9 +930,10 @@ namespace
             if (code != S9sOptions::ExitOk)
                 return code;
         }
-        if (!client.elasticRequest(request))
-            return read ? S9sOptions::ConnectionError
-                        : S9sOptions::UnverifiedWrite;
+        bool started = false;
+        if (!client.elasticRequest(request, &started))
+            return read || !started ? S9sOptions::ConnectionError
+                                    : S9sOptions::UnverifiedWrite;
         if (read)
             return inventory(
                     client.reply(),

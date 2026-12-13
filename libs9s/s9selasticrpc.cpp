@@ -28,7 +28,6 @@
 #include <cmath>
 #include <cstdlib>
 #include <memory>
-#include <sys/stat.h>
 
 namespace
 {
@@ -341,7 +340,8 @@ namespace
 // Login and Elastic calls use one pinned endpoint. Do not enter the generic
 // redirect, request recording, verbose output or stream parsing paths.
 bool
-S9sRpcClient::pinnedRequest(const S9sString &uri, S9sVariantMap request)
+S9sRpcClient::pinnedRequest(
+        const S9sString &uri, S9sVariantMap request, bool *started)
 {
     m_priv->m_reply.clear();
     if (!m_priv->m_useTls || !m_priv->connectOnce(S9s::DenyRedirect))
@@ -365,6 +365,9 @@ S9sRpcClient::pinnedRequest(const S9sString &uri, S9sVariantMap request)
             STR(m_priv->cookieHeaders()),
             payload.size());
     message += payload;
+    // Even a failed write may have sent part of the request.
+    if (started)
+        *started = true;
     bool sent = m_priv->write(message.data(), message.size())
             == static_cast<ssize_t>(message.size());
     S9sString response;
@@ -381,8 +384,8 @@ S9sRpcClient::pinnedRequest(const S9sString &uri, S9sVariantMap request)
     m_priv->close();
     if (!sent || !parseResponse(response, m_priv->m_reply, m_priv->m_cookies))
         return false;
-    return !reply().contains("request_id")
-            || (reply().at("request_id").isInt()
+    return reply().contains("request_id")
+            && (reply().at("request_id").isInt()
                 && reply().at("request_id").toULongLong()
                         == m_priv->m_requestId);
 }
@@ -394,11 +397,11 @@ S9sRpcClient::authenticateElastic(const S9sString &pin)
     m_priv->m_authenticated = false;
     auto        options     = S9sOptions::instance();
     S9sRsaKey   key;
-    struct stat st;
-    auto        path = options->privateKeyPath();
-    if (stat(STR(path), &st) != 0 || !S_ISREG(st.st_mode)
-        || !key.loadUnencryptedKey(path))
+    if (!key.loadUnencryptedKey(options->privateKeyPath()))
+    {
+        m_priv->m_errorString = "Cannot load private key";
         return false;
+    }
     S9sVariantMap request;
     request["operation"] = "authenticate";
     request["username"]  = options->userName();
@@ -421,7 +424,10 @@ S9sRpcClient::authenticateElastic(const S9sString &pin)
 }
 
 bool
-S9sRpcClient::elasticRequest(const S9sVariantMap &request)
+S9sRpcClient::elasticRequest(const S9sVariantMap &request, bool *started)
 {
-    return m_priv->m_authenticated && pinnedRequest("/v2/clusters/", request);
+    if (started)
+        *started = false;
+    return m_priv->m_authenticated
+            && pinnedRequest("/v2/clusters/", request, started);
 }

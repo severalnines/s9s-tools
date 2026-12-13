@@ -36,7 +36,7 @@ class S9sRsaKeyPrivate
         void release();
         bool isValid() const { return m_rsa; }
 
-        bool loadFromFile(const S9sString &path, bool prompt = true);
+        bool loadFromFile(const S9sString &path);
         bool generateKeyPair();
 
         bool signRsaSha256(
