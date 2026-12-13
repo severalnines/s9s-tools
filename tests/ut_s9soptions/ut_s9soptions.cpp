@@ -3291,9 +3291,14 @@ UtS9sOptions::testElasticUpgrade()
     S9S_VERIFY(!parse(upgrade, "--cluster-id=42x", apply, "--log"));
     S9S_VERIFY(!parse(upgrade, "--cluster-id=4294967338", apply, "--log"));
 
-    S9S_VERIFY(!parse(upgrade, "--cluster-id=99999999999999999999999999", apply, "--log"));
+    S9S_VERIFY(
+            !parse(upgrade,
+                   "--cluster-id=99999999999999999999999999",
+                   apply,
+                   "--log"));
     S9S_VERIFY(!parse(upgrade, id, plan, "--admin-password=secret42"));
-    S9S_VERIFY(S9sOptions::instance()->errorString().contains("--admin-password"));
+    S9S_VERIFY(
+            S9sOptions::instance()->errorString().contains("--admin-password"));
     S9S_VERIFY(!S9sOptions::instance()->errorString().contains("secret42"));
     for (const char *extra : { "--force",
                                "--nodes=host1",
@@ -3331,10 +3336,15 @@ UtS9sOptions::testElasticDiagnostics()
     {
         S9sOptions::uninit();
         S9sOptions *options = S9sOptions::instance();
-        const char *argv[] = { "s9s", "cluster", "--upgrade-cluster", "--cluster-id=42",
-            "--elastic-upgrade-mode=plan", separate ? "--password" : "--password=secret42",
-            separate ? "secret42" : "--log", nullptr };
-        int argc = 7;
+        const char *argv[]  = { "s9s",
+                                "cluster",
+                                "--upgrade-cluster",
+                                "--cluster-id=42",
+                                "--elastic-upgrade-mode=plan",
+                                separate ? "--password" : "--password=secret42",
+                                separate ? "secret42" : "--log",
+                                nullptr };
+        int         argc    = 7;
         S9S_VERIFY(options->readOptions(&argc, (char **)argv));
         S9S_COMPARE(options->password(), "secret42");
         S9S_VERIFY(!options->commandLine().contains("secret42"));
@@ -3348,11 +3358,17 @@ UtS9sOptions::testElasticConfig()
 {
     S9sOptions::uninit();
     S9sOptions *options = S9sOptions::instance();
-    const char *argv[] = { "s9s", "cluster", "--upgrade-cluster", "--cluster-id=42",
-        "--elastic-upgrade-mode=apply", "--config-file",
-        S9sFile::fileExists("tests/s9s_configs/test_config_03.conf")
-            ? "tests/s9s_configs/test_config_03.conf"
-            : "s9s_configs/test_config_03.conf", nullptr };
+    const char *argv[]
+            = { "s9s",
+                "cluster",
+                "--upgrade-cluster",
+                "--cluster-id=42",
+                "--elastic-upgrade-mode=apply",
+                "--config-file",
+                S9sFile::fileExists("tests/s9s_configs/test_config_03.conf")
+                        ? "tests/s9s_configs/test_config_03.conf"
+                        : "s9s_configs/test_config_03.conf",
+                nullptr };
     int argc = 7;
     S9S_VERIFY(options->readOptions(&argc, (char **)argv));
     S9S_VERIFY(options->loadConfigFiles());
@@ -3367,8 +3383,8 @@ UtS9sOptions::testClusterAll()
 {
     S9sOptions::uninit();
     S9sOptions *options = S9sOptions::instance();
-    const char *argv[] = { "s9s", "cluster", "--list", "--all", nullptr };
-    int argc = 4;
+    const char *argv[]  = { "s9s", "cluster", "--list", "--all", nullptr };
+    int         argc    = 4;
     S9S_VERIFY(options->readOptions(&argc, (char **)argv));
     S9S_VERIFY(options->isAllPoolRequested());
     S9sOptions::uninit();

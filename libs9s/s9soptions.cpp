@@ -33,7 +33,8 @@
 #include <sys/ioctl.h>
 #include <stdio.h>
 #include <cstdlib>
-#include <algorithm>
+#include <cerrno>
+#include <vector>
 #include <climits>
 #include <set>
 #include <getopt.h>
@@ -885,6 +886,14 @@ S9sOptions::loadConfigFiles()
                     "The file '%s' does not exists.", 
                     STR(userConfig.path()));
 
+            return false;
+        }
+
+        if (!userConfig.readTxtFile(content))
+        {
+            PRINT_ERROR(
+                    "Error reading configuration file: %s",
+                    STR(userConfig.errorString()));
             return false;
         }
 
@@ -8251,7 +8260,16 @@ S9sOptions::readOptions(
         if (!m_allOptions.empty())
             m_allOptions += " ";
 
-        m_allOptions += argv[idx];
+        const S9sString arg = argv[idx];
+        if (arg == "--password" && argv[idx + 1])
+        {
+            m_allOptions += "--password [redacted]";
+            ++idx;
+        }
+        else if (arg.startsWith("--password="))
+            m_allOptions += "--password=[redacted]";
+        else
+            m_allOptions += arg;
     }
 
     if (*argc < 2)
@@ -16531,6 +16549,7 @@ S9sOptions::readOptionsCluster(
         { "log-file",         required_argument, 0, OptionLogFile         },
 
         // Other options
+        { "all", no_argument, 0, OptionAllPool },
         { "all-pool",         no_argument,       0, OptionAllPool         },
         { "exclude-hosts-info", optional_argument, 0, OptionExcludeHostsInfo },
         { "exclude-sheet-info", optional_argument, 0, OptionExcludeSheetInfo },
@@ -16801,6 +16820,7 @@ S9sOptions::readOptionsCluster(
     };
 
     std::set<int> seen;
+    std::vector<int> optionOrder;
     bool          repeated = false;
     S9sString     idText;
     optind = 0;
@@ -16815,6 +16835,7 @@ S9sOptions::readOptionsCluster(
         if (c == -1)
             break;
 
+        optionOrder.push_back(c);
         if (!seen.insert(c).second)
             repeated = true;
 
@@ -16848,6 +16869,8 @@ S9sOptions::readOptionsCluster(
             case 'p':
                 // --password=PASSWORD
                 m_options["password"] = optarg;
+                // getopt_long also accepts abbreviated password flags.
+                m_allOptions = "s9s cluster [arguments redacted]";
                 break;
 
             case OptionPrivateKeyFile:
@@ -17241,8 +17264,7 @@ S9sOptions::readOptionsCluster(
 
             case 'i':
                 // -i, --cluster-id=ID
-                idText                  = optarg;
-                m_options["cluster_id"] = atoi(optarg);
+                idText = optarg;
                 break;
             
             case 'n':
@@ -18082,11 +18104,16 @@ S9sOptions::readOptionsCluster(
                                                OptionJobTitle,
                                                OptionJobTags };
         const S9sString            mode    = getString("elastic_upgrade_mode");
+        char                      *end     = nullptr;
+        errno                              = 0;
+        const long id        = std::strtol(idText.c_str(), &end, 10);
+        const bool invalidId = errno || *end || id <= 0 || id > INT_MAX
+                || idText != std::to_string(id);
         if (!isUpgradeClusterRequested() || (mode != "plan" && mode != "apply"))
             m_errorMessage
                     = "Use --upgrade-cluster with --elastic-upgrade-mode=plan "
                       "or apply.";
-        else if (clusterId() <= 0 || idText != std::to_string(clusterId()))
+        else if (invalidId)
             m_errorMessage
                     = "Elastic upgrades require a positive --cluster-id.";
         else if (
@@ -18099,12 +18126,31 @@ S9sOptions::readOptionsCluster(
             m_errorMessage
                     = "Elastic upgrades do not accept repeated or positional "
                       "arguments.";
-        else if (!std::includes(
-                         allowed.begin(),
-                         allowed.end(),
-                         seen.begin(),
-                         seen.end()))
-            m_errorMessage = "Unsupported option for an elastic upgrade.";
+        else if (seen.count(OptionConfigFile) && configFile().empty())
+            m_errorMessage = "Specify a nonempty --config-file path.";
+        else
+        {
+            m_options["cluster_id"] = static_cast<int>(id);
+            for (int code : optionOrder)
+            {
+                if (allowed.count(code))
+                    continue;
+
+                for (const auto &option : long_options)
+                {
+                    if (option.name && option.val == code)
+                    {
+                        m_errorMessage.sprintf(
+                                "Unsupported elastic upgrade option --%s.",
+                                option.name);
+                        break;
+                    }
+                }
+                if (m_errorMessage.empty())
+                    m_errorMessage = "Unsupported elastic upgrade option.";
+                break;
+            }
+        }
 
         if (!m_errorMessage.empty())
         {
@@ -18112,6 +18158,10 @@ S9sOptions::readOptionsCluster(
             return false;
         }
     }
+    else if (seen.count('i'))
+        // Other cluster commands still accept a leading decimal prefix.
+        m_options["cluster_id"]
+                = static_cast<int>(std::strtol(idText.c_str(), nullptr, 10));
 
     return true;
 }

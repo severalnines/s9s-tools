@@ -1632,6 +1632,8 @@ S9sRpcClient::getJobInstanceForWait(
     S9sVariantMap  request;
 
     request["operation"] = "getJobInstance";
+    if (!S9sOptions::instance()->getString("elastic_upgrade_mode").empty())
+        request["cluster_id"] = S9sOptions::instance()->clusterId();
     request["job_id"]    = jobId;
 
     return executeRequest(uri, request, false);
@@ -1784,6 +1786,8 @@ S9sRpcClient::getJobLog(
 
     // Building the request.
     request["operation"]  = "getJobLog";
+    if (!S9sOptions::instance()->getString("elastic_upgrade_mode").empty())
+        request["cluster_id"] = S9sOptions::instance()->clusterId();
     request["job_id"]     = jobId;
     request["ascending"]  = true;
    
@@ -8827,6 +8831,18 @@ S9sRpcClient::checkElasticUpgradeCluster(int clusterId)
         return false;
 
     S9sRpcReply info = reply();
+    if (!info.contains("request_status") && !info.contains("requestStatus"))
+    {
+        S9sString message;
+        message.sprintf(
+                "Missing getClusterInfo status for cluster %d.",
+                clusterId);
+        m_priv->m_reply.clear();
+        m_priv->m_reply["request_status"] = "InvalidRequest";
+        m_priv->m_reply["error_string"]   = message;
+        return false;
+    }
+
     if (!info.isOk())
         return false;
 
@@ -8837,14 +8853,17 @@ S9sRpcClient::checkElasticUpgradeCluster(int clusterId)
         const S9sVariant id      = cluster["cluster_id"];
         if ((id.isInt() || id.isULongLong()) && clusterId > 0
             && id.toULongLong() == static_cast<ulonglong>(clusterId)
-            && cluster["cluster_type"].toString() == "ELASTIC")
+            && cluster["cluster_type"].toString() == "ELASTIC"
+            && cluster["elastic_upgrade_supported"].isBoolean()
+            && cluster["elastic_upgrade_supported"].toBoolean())
             return true;
     }
 
     m_priv->m_reply.clear();
     m_priv->m_reply["request_status"] = "InvalidRequest";
     m_priv->m_reply["error_string"]
-            = "Could not verify the requested cluster ID and ELASTIC type.";
+            = "Could not verify cluster ID, ELASTIC type and controller "
+              "upgrade support.";
     S9sOptions::instance()->setExitStatus(S9sOptions::BadOptions);
     return false;
 }
@@ -8928,6 +8947,21 @@ S9sRpcClient::upgradeCluster()
     request["job"]        = job;
 
     retval = executeRequest(uri, request);
+    if (retval && !mode.empty())
+    {
+        const S9sRpcReply created = reply();
+        if ((!created.contains("request_status")
+             && !created.contains("requestStatus"))
+            || (created.isOk() && created.jobId() <= 0))
+        {
+            m_priv->m_reply.clear();
+            m_priv->m_reply["request_status"] = "InvalidRequest";
+            m_priv->m_reply["error_string"]
+                    = "Unconfirmed createJobInstance result. Check jobs before "
+                      "retrying.";
+            return false;
+        }
+    }
 
     return retval;
 }
@@ -14654,6 +14688,7 @@ S9sRpcClient::doExecuteRequest(
     size_t       payloadSize = 0;
     bool         isJSonStream = false;
 
+    const bool authentication = uri == "/v2/auth";
     PRINT_LOG("Sending request to '%s'.", STR(uri));
     PRINT_VERBOSE("Preparing to send request.");
 
@@ -14680,7 +14715,7 @@ S9sRpcClient::doExecuteRequest(
     /*
      * Printing the request we are sending.
      */
-    if (options->isJsonRequested() && options->isVerbose())
+    if (!authentication && options->isJsonRequested() && options->isVerbose())
     {
         printf("Preparing to send request on %s: \n%s\n", 
                 STR(myUri), STR(payload));
@@ -14709,7 +14744,7 @@ S9sRpcClient::doExecuteRequest(
     dataToSend = header + payload;
     dataSize   = strlen(STR(dataToSend));
     
-    PRINT_VERBOSE("Sending: \n%s\n", STR(dataToSend));
+    PRINT_VERBOSE("Sending %zd bytes.", dataSize);
     writtenLength = m_priv->write(STR(dataToSend), dataSize);
 
 
@@ -14732,7 +14767,7 @@ S9sRpcClient::doExecuteRequest(
         return false;
     }
             
-    if (options->isJsonRequested() && options->isVerbose())
+    if (!authentication && options->isJsonRequested() && options->isVerbose())
     {
         printf("Sent request.\n");
     }
@@ -14855,7 +14890,8 @@ S9sRpcClient::doExecuteRequest(
         {
             m_priv->m_jsonReply = (tmp + 4);
 
-            if (options->isJsonRequested() && options->isVerbose())
+            if (!authentication && options->isJsonRequested()
+                && options->isVerbose())
             {
                 printf("Reply: \n%s\n", STR(m_priv->m_jsonReply));
             }
@@ -14877,7 +14913,8 @@ S9sRpcClient::doExecuteRequest(
     replyReceived = S9sDateTime::currentDateTime();
     if (!m_priv->m_reply.parse(STR(m_priv->m_jsonReply)))
     {
-        PRINT_VERBOSE("Error in reply: \n%s\n", STR(m_priv->m_jsonReply));
+        if (!authentication)
+            PRINT_VERBOSE("Error in reply: \n%s\n", STR(m_priv->m_jsonReply));
 
         m_priv->m_errorString.sprintf("Error parsing JSON reply.");
         options->setExitStatus(S9sOptions::ConnectionError);
@@ -14892,7 +14929,8 @@ S9sRpcClient::doExecuteRequest(
             m_priv->m_authenticated = false;
     }
 
-    saveRequestAndReply(request, m_priv->m_reply);
+    if (!authentication)
+        saveRequestAndReply(request, m_priv->m_reply);
     //printf("-> \n%s\n", STR(m_priv->m_reply.toString()));
     return true;
 }

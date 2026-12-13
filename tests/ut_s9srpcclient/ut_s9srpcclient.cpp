@@ -6714,6 +6714,12 @@ UtS9sRpcClient::testElasticUpgrade()
         S9S_VERIFY(!client.reply().isOk());
     }
 
+    S9sRpcClientTester unconfirmed;
+    lookup(unconfirmed, 42, "ELASTIC", true);
+    S9S_VERIFY(!unconfirmed.upgradeCluster());
+    S9S_COMPARE(unconfirmed.nRequests("createJobInstance"), 1);
+    S9S_VERIFY(unconfirmed.errorString().contains("createJobInstance"));
+
     S9sRpcClientTester offline;
     offline.setCannedFailure("getClusterInfo", "offline");
     S9S_VERIFY(!offline.upgradeCluster());
@@ -6731,10 +6737,13 @@ UtS9sRpcClient::testElasticUpgrade()
         }
         S9sVariantMap created;
         created["request_status"] = "Ok";
-        created["job_id"] = 13;
+        S9sVariantMap submitted;
+        submitted["job_id"] = 13;
+        created["job"]      = submitted;
         client.setReplyFor("createJobInstance", created);
         S9S_VERIFY(client.upgradeCluster());
         S9S_VERIFY(client.reply().isOk());
+        S9S_COMPARE(client.reply().jobId(), 13);
         S9S_COMPARE(client.uri(0), "/v2/clusters/");
         S9S_COMPARE(client.request("getClusterInfo")["cluster_id"], 42);
         S9S_COMPARE(client.uri(1), "/v2/jobs/");
@@ -6776,11 +6785,11 @@ UtS9sRpcClient::testElasticRefusal()
 {
     struct Reporter : S9sBusinessLogic
     {
-        using S9sBusinessLogic::maybeJobRegistered;
+            using S9sBusinessLogic::maybeJobRegistered;
     } reporter;
     S9sOptions *options = S9sOptions::instance();
     options->m_options.clear();
-    options->m_options["cluster_id"] = 42;
+    options->m_options["cluster_id"]      = 42;
     options->m_options["upgrade_cluster"] = true;
     for (const char *mode : { "plan", "apply" })
     {
@@ -6789,8 +6798,8 @@ UtS9sRpcClient::testElasticRefusal()
         {
             options->setExitStatus(S9sOptions::ExitOk);
             S9sRpcClientTester client;
-            S9sVariantMap cluster, reply;
-            cluster["cluster_id"] = 42;
+            S9sVariantMap      cluster, reply;
+            cluster["cluster_id"]   = 42;
             cluster["cluster_type"] = i == 1 ? "MYSQL" : "ELASTIC";
             if (i == 3)
                 cluster["elastic_upgrade_supported"] = "true";
@@ -6806,7 +6815,9 @@ UtS9sRpcClient::testElasticRefusal()
             reporter.maybeJobRegistered(client, 42, sent);
             S9S_VERIFY(!sent);
             S9S_COMPARE(client.nRequests("createJobInstance"), 0);
-            S9S_COMPARE(options->exitStatus(), i ? S9sOptions::BadOptions : S9sOptions::Failed);
+            S9S_COMPARE(
+                    options->exitStatus(),
+                    i ? S9sOptions::BadOptions : S9sOptions::Failed);
             if (!i)
             {
                 S9S_VERIFY(client.errorString().contains("getClusterInfo"));
@@ -6825,18 +6836,18 @@ UtS9sRpcClient::testElasticWait()
     S9sOptions *options = S9sOptions::instance();
     options->m_options.clear();
     options->m_options["elastic_upgrade_mode"] = "plan";
-    options->m_options["cluster_id"] = 42;
-    options->m_options["wait"] = true;
-    options->m_options["print_json"] = true;
+    options->m_options["cluster_id"]           = 42;
+    options->m_options["wait"]                 = true;
+    options->m_options["print_json"]           = true;
     for (const char *status : { "FAILED", "ABORTED" })
     {
         options->setExitStatus(S9sOptions::ExitOk);
         S9sRpcClientTester client;
-        S9sVariantMap job, reply;
-        job["job_id"] = 13;
-        job["status"] = status;
+        S9sVariantMap      job, reply;
+        job["job_id"]           = 13;
+        job["status"]           = status;
         reply["request_status"] = "Ok";
-        reply["job"] = job;
+        reply["job"]            = job;
         client.setReplyFor("getJobInstance", reply);
         S9sBusinessLogic().waitForJob(42, 13, client);
         S9S_COMPARE(options->exitStatus(), S9sOptions::JobFailed);
@@ -6853,33 +6864,35 @@ UtS9sRpcClient::testElasticLog()
     S9sOptions *options = S9sOptions::instance();
     options->m_options.clear();
     options->m_options["elastic_upgrade_mode"] = "plan";
-    options->m_options["cluster_id"] = 42;
-    options->m_options["log"] = true;
-    options->m_options["wait"] = true;
+    options->m_options["cluster_id"]           = 42;
+    options->m_options["log"]                  = true;
+    options->m_options["wait"]                 = true;
     S9sRpcClientTester client;
-    S9sVariantMap job, reply;
-    job["job_id"] = 13;
-    job["status"] = "FINISHED";
+    S9sVariantMap      job, reply;
+    job["job_id"]           = 13;
+    job["status"]           = "FINISHED";
     reply["request_status"] = "Ok";
-    reply["job"] = job;
-    client.setOnRequest([&](const S9sString &)
-    {
-        S9sVariantList page;
-        S9sVariantMap message;
-        if (client.nRequests("getJobLog") == 1)
-        {
-            message["message_text"] = "step";
-            for (int i = 0; i < 300; ++i)
-                page << message;
-        }
-        else
-        {
-            message["message_text"] = "ELASTIC_UPGRADE_PLAN target 2.19.1";
-            page << message;
-        }
-        reply["messages"] = page;
-        client.setReplyFor("getJobLog", reply);
-    });
+    reply["job"]            = job;
+    client.setOnRequest(
+            [&](const S9sString &)
+            {
+                S9sVariantList page;
+                S9sVariantMap  message;
+                if (client.nRequests("getJobLog") == 1)
+                {
+                    message["message_text"] = "step";
+                    for (int i = 0; i < 300; ++i)
+                        page << message;
+                }
+                else
+                {
+                    message["message_text"]
+                            = "ELASTIC_UPGRADE_PLAN target 2.19.1";
+                    page << message;
+                }
+                reply["messages"] = page;
+                client.setReplyFor("getJobLog", reply);
+            });
     S9sBusinessLogic().waitForJob(42, 13, client);
     S9S_COMPARE(client.nRequests("getJobLog"), 2);
     S9S_COMPARE(client.request("getJobLog")["cluster_id"], 42);
