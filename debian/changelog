@@ -1,4 +1,4 @@
-s9s-tools (1.9.2026112605-release1) UNRELEASED; urgency=medium
+s9s-tools (1.9.2026121416-testing) UNRELEASED; urgency=medium
 
   [ Peter Csaszar ]
   * Added PgBackRest multi-repository options: --add-repo/--drop-repo/--repo-path
@@ -53,8 +53,9 @@ s9s-tools (1.9.2026112605-release1) UNRELEASED; urgency=medium
   * Testing release 1.9.2026112015.
   * Release 1.9.2026112515.
   * Release 1.9.2026112605.
+  * Testing release 1.9.2026121416.
 
- -- Severalnines <support@severalnines.com>  Thu, 26 Nov 2026 05:29:33 +0100
+ -- Severalnines <support@severalnines.com>  Mon, 14 Dec 2026 16:45:23 +0100
 
 s9s-tools (1.9.2025061016-testingubuntu1) unstable; urgency=medium
 
