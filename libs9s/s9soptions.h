@@ -95,6 +95,8 @@ class S9sOptions
             ConnectionError = 5,
             // Bad command line options or config file values.
             BadOptions      = 6,
+            UnverifiedWrite     = 7,
+            IncompleteInventory = 8,
         };
 
         /**
@@ -106,6 +108,15 @@ class S9sOptions
         static const int DeprecatedControllerPort = 9501;
 
         bool readOptions(int *argc, char *argv[]);
+        bool readElasticOptions(int argc, char *argv[]);
+        bool isElasticOperation() const
+        {
+            return m_options.contains("elastic");
+        }
+        const S9sVariantMap &elasticOptions() const
+        {
+            return m_options.at("elastic").toVariantMap();
+        }
         const S9sString &commandLine() const;
 
         bool executeInfoRequest();

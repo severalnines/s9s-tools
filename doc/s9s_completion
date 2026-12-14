@@ -27,7 +27,7 @@ function elementExists()
     return 0
 }
 
-_S9S_MODES="account backup cluster job maintenance \
+_S9S_MODES="account backup cluster elastic job maintenance \
 node process user group script metatype log server \
 container tree event alarm sheet replication report"
 
@@ -78,6 +78,37 @@ function _s9s()
         prev="${COMP_WORDS[COMP_CWORD - 2]}"
     fi
  
+    # The Elastic command requires an explicit endpoint. Never run other
+    # commands or offer generic password options during completion.
+    if [[ $COMP_CWORD -gt 1 && ${COMP_WORDS[1]} == elastic ]]; then
+        main_opt="--list-users --list-roles --list-privileges --create-user "
+        main_opt+="--delete-user --reset-password --change-roles --enable-user "
+        main_opt+="--disable-user --create-role --update-role --delete-role"
+        opts="--controller= --controller-cert-sha256= --cluster-id= --user= --key-file= --json "
+        if ! _s9s_has_options $main_opt; then
+            opts+="--help $main_opt"
+        else
+            opts+="--name= "
+            if _s9s_has_options --create-user --reset-password; then
+                opts+="--password-stdin "
+            fi
+            if _s9s_has_options --create-user --change-roles; then
+                opts+="--roles= "
+            fi
+            if _s9s_has_options --change-roles; then
+                opts+="--expected-roles= "
+            fi
+            if _s9s_has_options --create-role --update-role; then
+                opts+="--index= --cluster-permissions= "
+            fi
+            if _s9s_has_options --update-role; then
+                opts+="--revision= "
+            fi
+        fi
+        COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
+        return 0
+    fi
+
     #opts="--help --verbose --version "
     #opts+=" node cluster"
 

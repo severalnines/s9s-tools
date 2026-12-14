@@ -51,6 +51,7 @@ UtS9sOptions::runTest(const char *testName)
     PERFORM_TEST(testController,    retval);
     PERFORM_TEST(testDefaultControllerPort, retval);
     PERFORM_TEST(testRpcTlsAllModes, retval);
+    PERFORM_TEST(testElasticSecurity, retval);
     PERFORM_TEST(testReadOptions01, retval);
     PERFORM_TEST(testAlarmListHistory, retval);
     PERFORM_TEST(testReadOptions02, retval);
@@ -3221,3 +3222,28 @@ UtS9sOptions::testElasticRestoreTimeoutMinutes()
 }
 
 S9S_UNIT_TEST_MAIN(UtS9sOptions)
+
+bool
+UtS9sOptions::testElasticSecurity()
+{
+    const char *argv[] = {
+        "s9s",
+        "elastic",
+        "--list-users",
+        "--cluster-id=8",
+        "--controller=https://127.0.0.1:9501",
+        ("--controller-cert-sha256="
+         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+        "--user=admin",
+        "--key-file=/tmp/cli.key",
+        nullptr
+    };
+    int argc = 8;
+    S9sOptions::uninit();
+    S9sOptions *options = S9sOptions::instance();
+    S9S_VERIFY(options->readOptions(&argc, (char **)argv));
+    S9S_COMPARE(options->clusterId(), 8);
+    S9S_VERIFY(options->useTls());
+    S9sOptions::uninit();
+    return true;
+}

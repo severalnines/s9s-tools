@@ -70,6 +70,9 @@ class S9sRpcClient
 
         bool authenticate();
         bool authenticateWithKey();
+        bool authenticateElastic(const S9sString &pin);
+        bool
+        elasticRequest(const S9sVariantMap &request, bool *started = nullptr);
         bool authenticateWithPassword();
 
         /*
@@ -825,6 +828,10 @@ class S9sRpcClient
         static S9sString timeStampString();
 
     private:
+        bool pinnedRequest(
+                const S9sString &uri,
+                S9sVariantMap    request,
+                bool            *started = nullptr);
         S9sRpcClientPrivate *m_priv;
 
         friend class UtS9sRpcClient;

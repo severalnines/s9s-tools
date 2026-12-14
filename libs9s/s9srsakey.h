@@ -39,6 +39,7 @@ class S9sRsaKey
                 S9sString           &signature);
 
         bool loadKeyFromFile(const S9sString &path);
+        bool loadUnencryptedKey(const S9sString &path);
         bool generateKeyPair();
 
         bool saveKeys(

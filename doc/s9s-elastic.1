@@ -1,0 +1,187 @@
+.TH S9S-ELASTIC 1 "December 14, 2026"
+.SH NAME
+s9s-elastic \- manage Elasticsearch and OpenSearch users and index roles
+.SH SYNOPSIS
+.B s9s elastic
+.I ACTION
+.BI \-\-cluster-id= ID
+.BI \-\-controller=https:// HOST:PORT
+.BI \-\-controller-cert-sha256= HEX
+.BI \-\-user= OPERATOR
+.BI \-\-key-file= PATH
+.RB [ \-\-json ]
+.RI [ OPTIONS ]
+.SH DESCRIPTION
+These commands use CMON's Elastic security RPCs. The operator is a
+ClusterControl user. The target is a database account or role.
+For writes, connect directly to one controller. The CLI checks that
+capabilities.verified_security_writes is true on that cluster before each
+mutation. This requires a controller advertising the CLUS-9946 and CLUS-9947
+fixes. Older controllers can still serve inventory reads.
+If you see verified_writes_required, upgrade the controller before retrying.
+A shared certificate cannot identify the backend that will apply the write.
+Upgrade every backend before using shared routing.
+.PP
+Before creating a user or role, the CLI checks the corresponding visible
+inventory and refuses an existing exact name or an incomplete inventory.
+This check and the subsequent write are separate operations. Serialize
+account and role creation with other administrators. Concurrent creation
+and hidden accounts or roles can defeat this check. Do not retry a create
+when the previous outcome is uncertain.
+.PP
+Supply every option explicitly, using the exact spellings shown.
+The CLI ignores defaults from configuration files. Supply a positive numeric
+cluster ID, an HTTPS hostname or IPv4 address with port, and an unencrypted
+RSA private key. Use a regular file owned by the invoking user, with no
+group or other permissions (mode 0600 or 0400). Symbolic links are refused.
+On macOS the key must also have no extended ACL granting read access.
+The CLI takes the path literally. Use "$HOME/.s9s/admin.key" in a shell
+to expand your home directory instead of passing a literal tilde.
+The SHA-256 fingerprint
+of the trusted controller leaf certificate is 64 hex digits without separators.
+Obtain the certificate through a trusted channel. The CLI checks this exact pin
+before authentication and each RPC, without a fallback endpoint, redirect
+or automatic retry. Update the pin after certificate rotation.
+.SH INVENTORY
+.TP
+.B \-\-list-users
+Show local users. The roles array lists direct assignments. The role_grants
+array identifies direct and mapped sources. Mappings are read-only.
+OpenSearch omits hidden records and mapping resolution assumes default
+plugin settings. An entry absent from the visible list may still exist.
+.TP
+.B \-\-list-roles
+Show index groups, cluster permissions, mapped holders and protection flags.
+Use the returned revision for edits. Template-derived holders may be unknown.
+.TP
+.B \-\-list-privileges
+Show the controller's cluster and index permission catalog.
+.PP
+Add \fB\-\-name=\fINAME\fR to any inventory command for an exact match.
+Check incomplete and role_mappings_state before interpreting an empty result.
+.PP
+Each controller response, including headers, must fit within 16 MiB.
+Name filters apply locally. A create checks the full inventory in one
+response. If that response exceeds the limit, the CLI cannot verify absence
+and exits 5 without sending the create. An oversized response after sending
+a write leaves the outcome unverified (exit 7).
+.SH USERS
+Every user action requires \fB\-\-name=\fIUSER\fR.
+.TP
+.B \-\-create-user \-\-roles=LIST \-\-password-stdin
+Create a local account. Specify comma-separated direct roles, or
+\fB\-\-roles=\fR for no direct assignments.
+.TP
+.B \-\-reset-password \-\-password-stdin
+Rotate the password. Acknowledgement does not prove authentication.
+On OpenSearch CMON rewrites the account from a snapshot, preserving backend
+roles and attributes as read. Serialize changes with other administrators.
+.PP
+For both password actions pipe or redirect one nonempty line followed by LF
+and EOF. Preserve spaces. Do not include control bytes or exceed 4096 bytes.
+Use a secret manager or a protected file. A terminal is refused.
+The CLI never opts into sending passwords over plaintext engine HTTP.
+.TP
+.B \-\-change-roles \-\-roles=LIST \-\-expected-roles=LIST
+Replace direct assignments only. Supply the previously inspected direct set
+explicitly, including an empty value for none. CMON compares the current set.
+Some controllers normalize missing or malformed direct grants to empty.
+Do not proceed on uncertain inventory. Mapped access can survive this operation.
+.TP
+.B \-\-enable-user, \-\-disable-user
+Change the enabled state on Elasticsearch. Neither password rotation nor
+disabling explicitly invalidates API keys. Existing tokens may still work.
+.TP
+.B \-\-delete-user
+Delete the account. On Elasticsearch CMON first invalidates enumerated native
+API keys. Check api_keys_invalidated even on failure. The account may survive
+after keys were invalidated. Concurrently issued keys and OAuth tokens
+may survive deletion.
+.SH ROLES
+Every role action requires \fB\-\-name=\fIROLE\fR.
+.TP
+.B \-\-create-role \-\-index=PATTERNS:PRIVILEGES
+Create an index-scoped role. Separate patterns and privileges with the first
+colon. Each side is a comma-separated list. Repeat the option for further
+groups. Choose names from the engine catalog. Cluster permissions default
+to empty. To grant them use \fB\-\-cluster-permissions=\fILIST\fR.
+.TP
+.B \-\-update-role \-\-revision=REV \-\-index=PATTERNS:PRIVILEGES \-\-cluster-permissions=LIST
+Replace the complete editable permissions. Specify an empty cluster list to
+clear it. The CLI checks the inspected revision and refuses protected roles
+and field, document or restricted-index grants. CMON checks the revision
+again before applying the update.
+.TP
+.B \-\-delete-role
+Remove an unused role. CMON checks holders and enforces operator permissions.
+.SH OUTPUT AND EXIT STATUS
+Use \fB\-\-json\fR for one object with exit_code and outcome after successful
+option parsing. Writes include only recognized status and effect fields.
+Messages from the engine are withheld. Check both the exit status and any
+partial effects. Never retry an ambiguous creation as an overwrite.
+.TP
+.B 0
+Success or help.
+.TP
+.B 2
+Request refused, including a controller without verified write support,
+a stale role revision or an in-use role.
+.TP
+.B 3
+Connection during authentication, certificate, key, login or permission failure.
+.TP
+.B 4
+Target missing from visible inventory or reported missing by CMON.
+.TP
+.B 5
+Read or preflight communication failure, or a connection or pin failure
+before transmission of a write.
+.TP
+.B 6
+Invalid arguments or password input.
+.TP
+.B 7
+Unverified write or possible partial effect. An unverified deletion omits
+a false user_deleted or role_deleted flag because the target may be gone.
+Inspect current state before
+taking further action. A role assignment conflict can have the same reply
+as a lost acknowledgement.
+.TP
+.B 8
+Incomplete inventory. Check security and mapping availability.
+.SH EXAMPLES
+This Elasticsearch example requires jq and OpenSSL. Run it as a shell
+script with a trusted certificate and the correct operator and endpoint.
+The example uses an empty cluster permission list. OpenSearch can reject
+edits to roles that have no stored cluster permissions.
+.PP
+.nf
+set -e
+pin=$(openssl x509 -in controller.pem -noout -fingerprint -sha256 |
+      cut -d= -f2 | tr -d :)
+elastic() {
+    s9s elastic --controller=https://db.example.org:9500 \\
+      --controller-cert-sha256="$pin" --cluster-id=8 \\
+      --user=admin --key-file="$HOME/.s9s/admin.key" "$@"
+}
+elastic --list-privileges
+elastic --create-role --name=reader --index='orders-*:read'
+elastic --create-user --name=app --roles=reader \\
+  --password-stdin < /run/secrets/app
+elastic --list-users --name=app --json
+elastic --reset-password --name=app --password-stdin < /run/secrets/new
+inventory=$(elastic --list-roles --name=reader --json) || exit 1
+revision=$(printf '%s\\n' "$inventory" | jq -er '
+  select(.incomplete == false)
+  | .roles[] | select(.name == "reader")
+  | .revision | strings | select(length > 0)') || exit 1
+elastic --update-role --name=reader --revision="$revision" \\
+  --index='orders-2026-*:read' --cluster-permissions=
+elastic --change-roles --name=app --expected-roles=reader --roles=
+elastic --delete-user --name=app
+elastic --delete-role --name=reader
+.fi
+.SH SEE ALSO
+.BR s9s (1),
+.BR s9s-account (1),
+.BR s9s-user (1)

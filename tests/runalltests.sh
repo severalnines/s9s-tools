@@ -62,6 +62,16 @@ function runTest()
     fi
 }
 
+# Run the offline TLS fixture from the project root for the local shared library.
+if command -v python3 >/dev/null && command -v openssl >/dev/null; then
+    (cd "$(dirname "$0")/.." && python3 tests/ut_elastic_cli.py -v) || exit 1
+elif [ -n "$CI" ]; then
+    echo "Elastic CLI tests require Python 3 and openssl." >&2
+    exit 1
+else
+    echo "Skipping Elastic CLI fixture (requires Python 3 and openssl)." >&2
+fi
+
 rm -f core tests/core
 
 runTest ut_library $@
