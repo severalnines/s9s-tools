@@ -150,10 +150,13 @@ as a lost acknowledgement.
 .B 8
 Incomplete inventory. Check security and mapping availability.
 .SH EXAMPLES
-Use a trusted certificate and substitute the correct operator and endpoint.
-The following shell function supplies the common arguments.
+This Elasticsearch example requires jq and OpenSSL. Run it as a shell
+script with a trusted certificate and the correct operator and endpoint.
+The example uses an empty cluster permission list. OpenSearch can reject
+edits to roles that have no stored cluster permissions.
 .PP
 .nf
+set -e
 pin=$(openssl x509 -in controller.pem -noout -fingerprint -sha256 |
       cut -d= -f2 | tr -d :)
 elastic() {
@@ -167,7 +170,11 @@ elastic --create-user --name=app --roles=reader \\
   --password-stdin < /run/secrets/app
 elastic --list-users --name=app --json
 elastic --reset-password --name=app --password-stdin < /run/secrets/new
-elastic --list-roles --name=reader --json
+inventory=$(elastic --list-roles --name=reader --json) || exit 1
+revision=$(printf '%s\\n' "$inventory" | jq -er '
+  select(.incomplete == false)
+  | .roles[] | select(.name == "reader")
+  | .revision | strings | select(length > 0)') || exit 1
 elastic --update-role --name=reader --revision="$revision" \\
   --index='orders-2026-*:read' --cluster-permissions=
 elastic --change-roles --name=app --expected-roles=reader --roles=
