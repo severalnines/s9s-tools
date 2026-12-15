@@ -76,6 +76,13 @@ class UtS9sRpcClient : public S9sUnitTest
         bool testElasticVendorPrecheck();
         bool testAddShardClickHouse();
         bool testRemoveShard();
+        bool testDropCluster();
+        bool testDropClusterUninstallFirst();
+        bool testDropClusterUninstallRefused();
+        bool testDropClusterPlainUnchanged();
+        bool testDropClusterUninstallOutcome();
+        bool testDropClusterUninstallTimeout();
+        bool testDropClusterUninstallUnreadableEnd();
         bool testEditShard();
         bool testGetAlarmHistory();
         bool testAddShardRejectsNonClickHouseNodes();
@@ -167,6 +174,7 @@ class UtS9sRpcClient : public S9sUnitTest
     private:
         static void setControllerVersion(
                 S9sRpcClient &client, const S9sString &serverHeader);
+        static void setDropUninstallOptions(S9sOptions *options);
 };
 
 class S9sRpcClientTester : public S9sRpcClient
@@ -187,6 +195,7 @@ class S9sRpcClientTester : public S9sRpcClient
 
         int           nRequests(const S9sString &operation) const;
         S9sVariantMap request(const S9sString &operation) const;
+        S9sVariantList requests() const;
 
         void setOnRequest(std::function<void(const S9sString &uri)> hook);
 
