@@ -179,6 +179,38 @@ S9sRpcReply::errorString() const
 }
 
 /**
+ * \returns The line telling the user how to create the snapshot repository
+ *   on the nodes the controller found without the repository-s3 plugin, empty
+ *   when the reply names no such node.
+ */
+S9sString
+S9sRpcReply::restartNodesHint() const
+{
+    S9sVariantList nodes;
+    S9sString      list;
+    S9sString      retval;
+
+    if (contains("nodes_lacking_plugin"))
+        nodes = at("nodes_lacking_plugin").toVariantList();
+
+    for (uint idx = 0u; idx < nodes.size(); ++idx)
+        list += (idx == 0u ? "" : ",") + nodes[idx].toString();
+
+    if (list.empty())
+        return retval;
+
+    retval.sprintf("Run the command again with --restart-nodes=%s to install "
+            "the plugin on these nodes and restart them one at a time.",
+            STR(list));
+
+    if (nodes.size() == 1u)
+        retval += " If " + list + " is the only node of the cluster, also add "
+            "--allow-downtime: the cluster is unavailable while it restarts.";
+
+    return retval;
+}
+
+/**
  * \returns The error_id sent by the controller in the reply, or 0 if not set.
  */
 int

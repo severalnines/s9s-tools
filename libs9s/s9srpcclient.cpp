@@ -10225,48 +10225,58 @@ bool
 S9sRpcClient::createSnapshotRepository()
 {
     S9sOptions     *options      = S9sOptions::instance();    
+    S9sString       provider     = options->cloudProvider();
     S9sVariantMap   repo;
     S9sVariantMap   request      = composeRequest();
-    S9sVariantMap   job          = composeBackupJob();
+    S9sVariantMap   job;
     S9sString       uri          = "/v2/backup/";
+    S9sString       error;
 
-    // The cluster must be specified.
     if (!options->hasClusterIdOption() && !options->hasClusterNameOption())
+        error = "The cluster ID or the cluster name must be specified.";
+    else if (!options->hasSnapshotRepositoryTypeOption())
+        error = "The snapshot repository type must be specified.";
+    else if (!options->hasCredentialIdOption())
+        error = "The cloud credentials ID of the cluster must be specified.";
+    else if (!options->hasS3bucketOption())
+        error = "The s3 bucket name to use must be specified.";
+    else if (!options->hasS3regionOption())
+        error = "The s3 region to use must be specified.";
+    else if (provider != AWS_CLOUD_PROVIDER && provider != S3_CLOUD_SERVICE_PROVIDER)
+        error = "The --cloud-provider=aws or --cloud-provider=s3 option must be specified.";
+
+    if (!error.empty())
     {
-        PRINT_ERROR("The cluster ID or the cluster name must be specified.");
+        PRINT_ERROR("%s", STR(error));
+        options->setExitStatus(S9sOptions::BadOptions);
         return false;
     }
 
-    // The snapshot repository type must be specified
-    if (!options->hasSnapshotRepositoryTypeOption())
+    // With the consent to restart nodes the repository is created by a job.
+    if (options->hasRestartNodesOption())
     {
-        PRINT_ERROR("The snapshot repository type must be specified.");
-        return false;
+        S9sVariantMap jobData = composeJobData();
+        S9sVariantMap jobSpec;
+
+        jobData["s3_bucket"]        = options->s3bucket();
+        jobData["s3_region"]        = options->s3region();
+        jobData["nodes_to_restart"] = options->restartNodes();
+        if (options->allowDowntime())
+            jobData["allow_downtime"] = true;
+
+        jobSpec["command"]   = "create_snapshot_repository";
+        jobSpec["job_data"]  = jobData;
+        job                  = composeJob();
+        if (!job.contains("title"))
+            job["title"]     = "Create Snapshot Repository";
+        job["job_spec"]      = jobSpec;
+        request["operation"] = "createJobInstance";
+        request["job"]       = job;
+
+        return executeRequest("/v2/jobs/", request);
     }
 
-
-    // The cloud credentials must be specified.
-    if (!options->hasCredentialIdOption())
-    {
-        PRINT_ERROR("The cloud credentials ID of the cluster must be specified.");
-        return false;
-    }
-
-    // The s3 bucket must be specified.
-    if (!options->hasS3bucketOption())
-    {
-        PRINT_ERROR("The s3 bucket name to use must be specified.");
-        return false;
-    }
-
-    // The s3 region must be specified.
-    if (!options->hasS3regionOption())
-    {
-        PRINT_ERROR("The s3 region to use must be specified.");
-        return false;
-    }
-
-
+    job = composeBackupJob();
     repo["class_name"] = "CmonElasticsearchCluster";
     job["job_spec"]["description"] = "Snapshot repository created by s9s-tools on elasticsearch cluster";
     repo["job"]        = job["job_spec"].toVariantMap();
@@ -10294,11 +10304,13 @@ S9sRpcClient::deleteSnapshotRepository()
     if(!options->hasClusterIdOption())
     {
         PRINT_ERROR("The cluster id must be specified. Use: --cluster-id");
+        options->setExitStatus(S9sOptions::BadOptions);
         return false;
     }
     if(!options->hasSnapshotRepositoryNameOption())
     {
         PRINT_ERROR("The snapshot repository name must be specified. Use: --snapshot-repository");
+        options->setExitStatus(S9sOptions::BadOptions);
         return false;
     }
 

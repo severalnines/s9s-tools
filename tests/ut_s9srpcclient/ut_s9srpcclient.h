@@ -163,6 +163,9 @@ class UtS9sRpcClient : public S9sUnitTest
         bool testRestoreBackupElasticForce();
         bool testRestoreBackupElasticTimeout();
         bool testRestoreBackupElasticControllerVersion();
+        bool testCreateSnapshotRepository();
+        bool testCreateSnapshotRepositoryRefused();
+        bool testCreateSnapshotRepositoryJob();
 
     private:
         static void setControllerVersion(

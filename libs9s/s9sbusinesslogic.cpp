@@ -1008,9 +1008,29 @@ S9sBusinessLogic::execute()
         } else if (options->isCreateSnapshotRepositoryRequested())
         {
             success = client.createSnapshotRepository();
-            
-            client.printMessages(success ? "Created." : "Failed",success);
-            client.setExitStatus();
+            if (options->hasRestartNodesOption())
+            {
+                // A request s9s refused itself stays BadOptions.
+                const bool refused = !success &&
+                    options->exitStatus() == S9sOptions::BadOptions;
+
+                maybeJobRegistered(client, clusterId, success);
+                if (refused)
+                    options->setExitStatus(S9sOptions::BadOptions);
+            } else if (success)
+            {
+                S9sString hint = client.reply().restartNodesHint();
+
+                client.printMessages("Created.", true);
+                if (!hint.empty() && !options->isJsonRequested() &&
+                        !options->isBatchRequested())
+                    PRINT_ERROR("%s", STR(hint));
+
+                client.setExitStatus();
+            } else if (options->exitStatus() != S9sOptions::BadOptions)
+            {
+                PRINT_ERROR("%s", STR(client.errorString()));
+            }
         } else if (options->isListSnapshotRepositoryRequested())
         {
             printSnapshotRepositories(client);
@@ -1018,8 +1038,11 @@ S9sBusinessLogic::execute()
         } else if (options->isDeleteSnapshotRepositoryRequested())
         {
             success = deleteSnapshotRepository(client);
-            client.printMessages(success ? "Deleted." : "Failed",success);
-            client.setExitStatus();
+            if (success)
+            {
+                client.printMessages("Deleted.", true);
+                client.setExitStatus();
+            }
         } else if (options->isListPgBackRestRepositoriesRequested())
         {
             printPgBackRestRepositories(client);
