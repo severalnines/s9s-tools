@@ -1,0 +1,29 @@
+# Dependabot (CLUS-9747, Secure SDLC Policy v2.1 §8.4).
+#
+# Security updates only, modelled on clustercontrol-k8s: `open-pull-requests-limit: 0` turns
+# off routine version-update PRs, while Dependabot *security* updates (repository setting
+# "Dependabot security updates") still open one grouped PR per ecosystem when an alert has a
+# fix. Alerts themselves come from the dependency graph and need "Dependabot alerts" enabled.
+# Ecosystems Dependabot cannot read (Conan/C++, distro libraries) are covered by the
+# security/sast-sca gate (cmon_infra security-workflows/README.md).
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      github-actions-security-deps:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      docker-security-deps:
+        applies-to: security-updates
+        patterns: ["*"]
