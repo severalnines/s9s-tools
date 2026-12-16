@@ -2686,6 +2686,9 @@ S9sBusinessLogic::maybeJobRegistered(
     S9sRpcReply    reply;
 
     //S9S_WARNING("success: %s", success ? "true" : "false");
+    const bool refused = !success
+            && options->exitStatus() == S9sOptions::BadOptions
+            && !options->getString("elastic_upgrade_mode").empty();
     client.setExitStatus();
 
     if (success/* && client.reply().requestStatus() == S9sRpcReply::Ok*/)
@@ -2700,7 +2703,8 @@ S9sBusinessLogic::maybeJobRegistered(
             PRINT_ERROR("%s", STR(client.errorString()));
         }
     
-        client.setExitStatus();
+        if (refused)
+            options->setExitStatus(S9sOptions::BadOptions);
     }
 }
 
@@ -2810,6 +2814,10 @@ S9sBusinessLogic::waitForJobWithProgress(
 
         nFailures = 0;
 
+        if (reply.isJobFailed()
+            || reply.valueByPath("/job/status").toString() == "ABORTED")
+            options->setExitStatus(S9sOptions::JobFailed);
+
         if (options->isJsonRequested())
         {
             reply     = client.reply();
@@ -2868,9 +2876,6 @@ S9sBusinessLogic::waitForJobWithProgress(
 
         previousProgressLine = progressLine;
 
-        if (reply.isJobFailed())
-            options->setExitStatus(S9sOptions::JobFailed);
-
         fflush(stdout);
         sleep(1);
 
@@ -2884,6 +2889,10 @@ end_of_loop:
 
     if (syntaxHighlight)
         printf("\033[?25h");
+
+    if (!options->getString("elastic_upgrade_mode").empty()
+        && (nFailures > 3 || nAuthentications > 3))
+        options->setExitStatus(S9sOptions::Failed);
 
     printf("\n");
 }
@@ -2991,10 +3000,19 @@ S9sBusinessLogic::waitForJobWithLog(
         
         fflush(stdout);
         if (finished)
+        {
+            if (nEntries == 300
+                && !options->getString("elastic_upgrade_mode").empty())
+                continue;
             break;
-        
+        }
+
         sleep(1);
     }
+
+    if (!options->getString("elastic_upgrade_mode").empty()
+        && (nFailures > 3 || nAuthentications > 3))
+        options->setExitStatus(S9sOptions::Failed);
 
     printf("\n");
 }
