@@ -182,8 +182,7 @@ S9sRpcReply::errorString() const
 S9sString
 S9sRpcReply::restartNodesHint() const
 {
-    S9sVariantList nodes  = contains("nodes_lacking_plugin") ?
-        at("nodes_lacking_plugin").toVariantList() : S9sVariantList();
+    S9sVariantList nodes = valueByPath("nodes_lacking_plugin").toVariantList();
     S9sString      list;
     S9sString      retval;
 
@@ -193,7 +192,8 @@ S9sRpcReply::restartNodesHint() const
     if (list.empty())
         return retval;
 
-    retval.sprintf("Run the command again with --restart-nodes=%s to install "
+    retval.sprintf(
+            "Run the command again with --restart-nodes=%s to install "
             "the plugin on these nodes and restart them one at a time.",
             STR(list));
 

@@ -10224,8 +10224,8 @@ S9sRpcClient::deleteBackupSchedule()
 bool
 S9sRpcClient::createSnapshotRepository()
 {
-    S9sOptions     *options      = S9sOptions::instance();    
-    S9sString       provider     = options->cloudProvider();
+    S9sOptions     *options  = S9sOptions::instance();
+    S9sString       provider = options->cloudProvider();
     S9sVariantMap   repo;
     S9sVariantMap   request      = composeRequest();
     S9sVariantMap   job;
@@ -10242,8 +10242,9 @@ S9sRpcClient::createSnapshotRepository()
         error = "The s3 bucket name to use must be specified.";
     else if (!options->hasS3regionOption())
         error = "The s3 region to use must be specified.";
-    else if (provider != AWS_CLOUD_PROVIDER && provider != S3_CLOUD_SERVICE_PROVIDER)
-        error = "The --cloud-provider=aws or --cloud-provider=s3 option must be specified.";
+    else if (provider != "aws" && provider != "s3")
+        error = "The --cloud-provider=aws or --cloud-provider=s3 option must "
+                "be specified.";
 
     if (!error.empty())
     {
@@ -10264,11 +10265,11 @@ S9sRpcClient::createSnapshotRepository()
         if (options->allowDowntime())
             jobData["allow_downtime"] = true;
 
-        jobSpec["command"]   = "create_snapshot_repository";
-        jobSpec["job_data"]  = jobData;
-        job                  = composeJob();
+        jobSpec["command"]  = "create_snapshot_repository";
+        jobSpec["job_data"] = jobData;
+        job                 = composeJob();
         if (!job.contains("title"))
-            job["title"]     = "Create Snapshot Repository";
+            job["title"] = "Create Snapshot Repository";
         job["job_spec"]      = jobSpec;
         request["operation"] = "createJobInstance";
         request["job"]       = job;
@@ -10276,7 +10277,7 @@ S9sRpcClient::createSnapshotRepository()
         return executeRequest("/v2/jobs/", request);
     }
 
-    job = composeBackupJob();
+    job                = composeBackupJob();
     repo["class_name"] = "CmonElasticsearchCluster";
     job["job_spec"]["description"] = "Snapshot repository created by s9s-tools on elasticsearch cluster";
     repo["job"]        = job["job_spec"].toVariantMap();

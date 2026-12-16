@@ -1015,12 +1015,13 @@ S9sBusinessLogic::execute()
                 S9sString hint = client.reply().restartNodesHint();
 
                 client.printMessages("Created.", true);
-                if (!hint.empty() && !options->isJsonRequested() &&
-                        !options->isBatchRequested())
+                if (!hint.empty() && !options->isJsonRequested()
+                    && !options->isBatchRequested())
                     PRINT_ERROR("%s", STR(hint));
 
                 client.setExitStatus();
-            } else if (options->exitStatus() != S9sOptions::BadOptions)
+            }
+            else if (options->exitStatus() != S9sOptions::BadOptions)
             {
                 PRINT_ERROR("%s", STR(client.errorString()));
             }

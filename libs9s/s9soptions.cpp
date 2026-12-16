@@ -2793,12 +2793,10 @@ S9sOptions::hasRestartNodesOption() const
     return m_options.contains("restart_nodes");
 }
 
-// The nodes the user agreed to install repository-s3 on and restart.
 S9sVariantList
 S9sOptions::restartNodes() const
 {
-    return hasRestartNodesOption() ?
-        m_options.at("restart_nodes").toVariantList() : S9sVariantList();
+    return m_options.valueByPath("restart_nodes").toVariantList();
 }
 
 bool
@@ -11193,16 +11191,14 @@ S9sOptions::readOptionsBackup(
 
             case OptionRestartNodes:
                 // --restart-nodes=host1,host2
-                m_options["restart_nodes"] =
-                    S9sString(optarg ? optarg : "").split(", ");
+                m_options["restart_nodes"]
+                        = S9sString(optarg ? optarg : "").split(", ");
                 break;
 
             case OptionAllowDowntime:
                 // --allow-downtime
                 m_options["allow_downtime"] = true;
                 break;
-
-
 
             case OptionSubDirectory:
                 // --subdirectory=PATTERN
@@ -13876,15 +13872,17 @@ S9sOptions::checkOptionsBackup()
     S9sString restartError;
 
     if (hasRestartNodesOption() && !isCreateSnapshotRepositoryRequested())
-        restartError = "The --restart-nodes option can only be used with "
-            "--create-snapshot-repository.";
+        restartError
+                = "The --restart-nodes option needs "
+                  "--create-snapshot-repository.";
     else if (hasRestartNodesOption() && restartNodes().empty())
-        restartError = "The --restart-nodes option needs the nodes to "
-            "restart, e.g. --restart-nodes=host1,host2. Run the command "
-            "without it to see the nodes that lack the repository-s3 plugin.";
+        restartError
+                = "The --restart-nodes option needs the nodes to "
+                  "restart, e.g. --restart-nodes=host1,host2. Run the command "
+                  "without it to see the nodes that lack the repository-s3 "
+                  "plugin.";
     else if (allowDowntime() && !hasRestartNodesOption())
-        restartError = "The --allow-downtime option can only be used with "
-            "--restart-nodes.";
+        restartError = "The --allow-downtime option needs --restart-nodes.";
 
     if (!restartError.empty())
     {

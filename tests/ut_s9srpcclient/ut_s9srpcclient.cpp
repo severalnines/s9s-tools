@@ -6693,11 +6693,15 @@ joinKeys(const S9sVariantMap &map)
 static std::vector<const char *>
 snapshotRepositoryArgv(std::vector<const char *> extra)
 {
-    std::vector<const char *> argv = {
-        "/bin/s9s", "backup", "--create-snapshot-repository",
-        "--cluster-id=1", "--snapshot-repository=r1",
-        "--snapshot-repo-type=s3", "--credential-id=2", "--s3-bucket=b",
-        "--s3-region=eu-west-1" };
+    std::vector<const char *> argv = { "/bin/s9s",
+                                       "backup",
+                                       "--create-snapshot-repository",
+                                       "--cluster-id=1",
+                                       "--snapshot-repository=r1",
+                                       "--snapshot-repo-type=s3",
+                                       "--credential-id=2",
+                                       "--s3-bucket=b",
+                                       "--s3-region=eu-west-1" };
 
     argv.insert(argv.end(), extra.begin(), extra.end());
     argv.push_back(nullptr);
@@ -6712,12 +6716,13 @@ snapshotRepositoryArgv(std::vector<const char *> extra)
 bool
 UtS9sRpcClient::testCreateSnapshotRepository()
 {
-    std::vector<const char *> argv =
-        snapshotRepositoryArgv({ "--cloud-provider=s3" });
+    std::vector<const char *> argv
+            = snapshotRepositoryArgv({ "--cloud-provider=s3" });
     int argc = argv.size() - 1;
 
     S9sOptions::uninit();
-    S9S_VERIFY(S9sOptions::instance()->readOptions(&argc, (char **)argv.data()));
+    S9S_VERIFY(
+            S9sOptions::instance()->readOptions(&argc, (char **)argv.data()));
 
     S9sRpcClientTester client;
     S9S_VERIFY(client.createSnapshotRepository());
@@ -6729,19 +6734,20 @@ UtS9sRpcClient::testCreateSnapshotRepository()
     S9sVariantMap repo    = payload.at("repository").toVariantMap();
     S9sVariantMap job     = repo.at("job").toVariantMap();
     S9sVariantMap jobData = job.at("job_data").toVariantMap();
-    S9sVariantMap cloud   =
-        jobData.at("upload_backup_data_to_cloud_storage").toVariantMap();
+    S9sVariantMap cloud
+            = jobData.at("upload_backup_data_to_cloud_storage").toVariantMap();
 
     S9S_COMPARE(payload.at("cluster_id").toInt(), 1);
     S9S_COMPARE(joinKeys(repo), "class_name,job");
     S9S_COMPARE(repo.at("class_name").toString(), "CmonElasticsearchCluster");
-    S9S_COMPARE(joinKeys(job),
-            "command,description,job_data");
+    S9S_COMPARE(joinKeys(job), "command,description,job_data");
     S9S_COMPARE(job.at("command").toString(), "backup");
-    S9S_COMPARE(job.at("description").toString(),
+    S9S_COMPARE(
+            job.at("description").toString(),
             "Snapshot repository created by s9s-tools on elasticsearch "
             "cluster");
-    S9S_COMPARE(joinKeys(jobData),
+    S9S_COMPARE(
+            joinKeys(jobData),
             "cloud_only,compression,credential_id,description,s3_region,"
             "snapshot_repository,snapshot_repository_type,ssh_keyfile,"
             "upload_backup_data_to_cloud_storage");
@@ -6750,12 +6756,14 @@ UtS9sRpcClient::testCreateSnapshotRepository()
     S9S_VERIFY(jobData.at("compression").toBoolean());
     S9S_VERIFY(jobData.at("credential_id").isInt());
     S9S_COMPARE(jobData.at("credential_id").toInt(), 2);
-    S9S_COMPARE(jobData.at("description").toString(),
+    S9S_COMPARE(
+            jobData.at("description").toString(),
             "Backup created by s9s-tools.");
     S9S_COMPARE(jobData.at("s3_region").toString(), "eu-west-1");
     S9S_COMPARE(jobData.at("snapshot_repository").toString(), "r1");
     S9S_COMPARE(jobData.at("snapshot_repository_type").toString(), "s3");
-    S9S_COMPARE(joinKeys(cloud),
+    S9S_COMPARE(
+            joinKeys(cloud),
             "auto_create_bucket,bucket,cloud_storage_credentials_id,"
             "cloud_storage_provider,cloud_storage_service");
     S9S_VERIFY(cloud.at("auto_create_bucket").toBoolean());
@@ -6775,24 +6783,29 @@ UtS9sRpcClient::testCreateSnapshotRepository()
 bool
 UtS9sRpcClient::testCreateSnapshotRepositoryRefused()
 {
-    const std::vector<const char *> refused[] = {
-        {}, { "--cloud-provider=gcs" }, { "--cloud-provider=" },
-        { "--cloud-provider=gcs", "--restart-nodes=os1" } };
+    const std::vector<const char *> refused[]
+            = { { },
+                { "--cloud-provider=gcs" },
+                { "--cloud-provider=" },
+                { "--cloud-provider=gcs", "--restart-nodes=os1" } };
 
     for (const auto &extra : refused)
     {
         std::vector<const char *> argv = snapshotRepositoryArgv(extra);
-        int argc = argv.size() - 1;
+        int                       argc = argv.size() - 1;
 
         S9sOptions::uninit();
-        S9S_VERIFY(S9sOptions::instance()->readOptions(
-                    &argc, (char **)argv.data()));
+        S9S_VERIFY(
+                S9sOptions::instance()->readOptions(
+                        &argc,
+                        (char **)argv.data()));
 
         S9sRpcClientTester client;
         S9S_VERIFY(!client.createSnapshotRepository());
         S9S_COMPARE(client.nRequests("snapshotRepository"), 0);
         S9S_COMPARE(client.nRequests("createJobInstance"), 0);
-        S9S_COMPARE(S9sOptions::instance()->exitStatus(),
+        S9S_COMPARE(
+                S9sOptions::instance()->exitStatus(),
                 S9sOptions::BadOptions);
     }
 
@@ -6808,19 +6821,27 @@ UtS9sRpcClient::testCreateSnapshotRepositoryRefused()
 bool
 UtS9sRpcClient::testCreateSnapshotRepositoryJob()
 {
-    const struct { std::vector<const char *> extra; bool downtime; } cases[] = {
-        { { "--cloud-provider=aws", "--restart-nodes=os1,os2" }, false },
-        { { "--cloud-provider=s3", "--restart-nodes=os1, os2",
-            "--allow-downtime" }, true } };
+    const struct
+    {
+            std::vector<const char *> extra;
+            bool                      downtime;
+    } cases[] = { { { "--cloud-provider=aws", "--restart-nodes=os1,os2" },
+                    false },
+                  { { "--cloud-provider=s3",
+                      "--restart-nodes=os1, os2",
+                      "--allow-downtime" },
+                    true } };
 
     for (const auto &item : cases)
     {
         std::vector<const char *> argv = snapshotRepositoryArgv(item.extra);
-        int argc = argv.size() - 1;
+        int                       argc = argv.size() - 1;
 
         S9sOptions::uninit();
-        S9S_VERIFY(S9sOptions::instance()->readOptions(
-                    &argc, (char **)argv.data()));
+        S9S_VERIFY(
+                S9sOptions::instance()->readOptions(
+                        &argc,
+                        (char **)argv.data()));
 
         S9sRpcClientTester client;
         S9S_VERIFY(client.createSnapshotRepository());
@@ -6829,13 +6850,12 @@ UtS9sRpcClient::testCreateSnapshotRepositoryJob()
         S9S_COMPARE(client.uri(0), "/v2/jobs/");
 
         S9sVariantMap  payload = client.request("createJobInstance");
-        S9sVariantMap  jobData =
-            payload.valueByPath(JOB_DATA).toVariantMap();
-        S9sVariantList nodes   =
-            jobData.at("nodes_to_restart").toVariantList();
+        S9sVariantMap  jobData = payload.valueByPath(JOB_DATA).toVariantMap();
+        S9sVariantList nodes   = jobData.at("nodes_to_restart").toVariantList();
 
         S9S_COMPARE(payload.at("cluster_id").toInt(), 1);
-        S9S_COMPARE(payload.valueByPath("/job/job_spec/command").toString(),
+        S9S_COMPARE(
+                payload.valueByPath("/job/job_spec/command").toString(),
                 "create_snapshot_repository");
         S9S_COMPARE(jobData.at("snapshot_repository").toString(), "r1");
         S9S_COMPARE(jobData.at("snapshot_repository_type").toString(), "s3");

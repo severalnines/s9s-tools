@@ -419,14 +419,16 @@ UtS9sRpcReply::testRestartNodesHint()
     nodes << "os1" << "os2";
     reply["nodes_lacking_plugin"] = nodes;
     reply["required_job_command"] = "create_snapshot_repository";
-    S9S_COMPARE(reply.restartNodesHint(),
+    S9S_COMPARE(
+            reply.restartNodesHint(),
             "Run the command again with --restart-nodes=os1,os2 to install "
             "the plugin on these nodes and restart them one at a time.");
 
     nodes.clear();
     nodes << "os1";
     reply["nodes_lacking_plugin"] = nodes;
-    S9S_COMPARE(reply.restartNodesHint(),
+    S9S_COMPARE(
+            reply.restartNodesHint(),
             "Run the command again with --restart-nodes=os1 to install "
             "the plugin on these nodes and restart them one at a time. "
             "If os1 is the only node of the cluster, also add "

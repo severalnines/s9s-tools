@@ -3235,7 +3235,8 @@ UtS9sOptions::testSnapshotRepositoryRestartNodes()
 
     const auto readWith = [&options](std::vector<const char *> extra) -> bool
     {
-        std::vector<const char *> argv = { "/bin/s9s", "backup", "--cluster-id=1" };
+        std::vector<const char *> argv
+                = { "/bin/s9s", "backup", "--cluster-id=1" };
 
         argv.insert(argv.end(), extra.begin(), extra.end());
         argv.push_back(nullptr);
@@ -3248,7 +3249,8 @@ UtS9sOptions::testSnapshotRepositoryRestartNodes()
     };
 
     for (const char *value : { "--restart-nodes=os1,os2",
-            "--restart-nodes=os1, os2", "--restart-nodes=os1 os2" })
+                               "--restart-nodes=os1, os2",
+                               "--restart-nodes=os1 os2" })
     {
         S9sVariantList nodes;
 
@@ -3261,28 +3263,32 @@ UtS9sOptions::testSnapshotRepositoryRestartNodes()
         S9S_VERIFY(!options->allowDowntime());
     }
 
-    S9S_VERIFY(readWith({ "--create-snapshot-repository",
-                "--restart-nodes=os1", "--allow-downtime" }));
+    S9S_VERIFY(readWith(
+            { "--create-snapshot-repository",
+              "--restart-nodes=os1",
+              "--allow-downtime" }));
     S9S_VERIFY(options->allowDowntime());
 
     S9S_VERIFY(readWith({ "--create-snapshot-repository" }));
     S9S_VERIFY(!options->hasRestartNodesOption());
 
-    const char *noList =
-        "The --restart-nodes option needs the nodes to restart, e.g. "
-        "--restart-nodes=host1,host2. Run the command without it to see the "
-        "nodes that lack the repository-s3 plugin.";
-    const struct { std::vector<const char *> extra; const char *error; }
-    refused[] = {
+    const char *noList
+            = "The --restart-nodes option needs the nodes to restart, e.g. "
+              "--restart-nodes=host1,host2. Run the command without it to see "
+              "the "
+              "nodes that lack the repository-s3 plugin.";
+    const struct
+    {
+            std::vector<const char *> extra;
+            const char               *error;
+    } refused[] = {
         { { "--create-snapshot-repository", "--restart-nodes" }, noList },
         { { "--create-snapshot-repository", "--restart-nodes=" }, noList },
         { { "--create-snapshot-repository", "--restart-nodes=," }, noList },
         { { "--list-snapshot-repository", "--restart-nodes=os1" },
-          "The --restart-nodes option can only be used with "
-          "--create-snapshot-repository." },
+          "The --restart-nodes option needs --create-snapshot-repository." },
         { { "--create-snapshot-repository", "--allow-downtime" },
-          "The --allow-downtime option can only be used with "
-          "--restart-nodes." },
+          "The --allow-downtime option needs --restart-nodes." },
     };
 
     for (const auto &item : refused)
