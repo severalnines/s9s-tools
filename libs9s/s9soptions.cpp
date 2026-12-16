@@ -2793,10 +2793,7 @@ S9sOptions::hasRestartNodesOption() const
     return m_options.contains("restart_nodes");
 }
 
-/**
- * \returns The nodes of --restart-nodes: the user's consent to install the
- *   repository-s3 plugin on them and restart them.
- */
+// The nodes the user agreed to install repository-s3 on and restart.
 S9sVariantList
 S9sOptions::restartNodes() const
 {
@@ -8979,9 +8976,8 @@ S9sOptions::printHelpBackup()
 "  --s3-region=STRING         The name of the region storing s3 bucket. (example: eu-west-3)\n"
 "  --cloud-only               Flag to indicate that backup will be directly streamed to cloud (no files generated)\n"
 "  --cloud-provider=STRING    Identifier of the cloud storage provider to be used\n"
-"  --restart-nodes=LIST       Create the snapshot repository in a job that\n"
-"                             installs repository-s3 on these nodes and\n"
-"                             restarts them one at a time.\n"
+"  --restart-nodes=LIST       Create the snapshot repository in a job that installs\n"
+"                             repository-s3 on these nodes and restarts them.\n"
 "  --allow-downtime           With --restart-nodes: restart a one-node cluster.\n"
 "  --delete-after-upload      Delete backup from local storage after uploading to cloud.\n"
 "  --test-server=HOSTNAME     Verify the backup by restoring on this server.\n"

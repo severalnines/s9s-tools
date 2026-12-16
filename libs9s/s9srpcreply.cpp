@@ -178,20 +178,14 @@ S9sRpcReply::errorString() const
     return S9sString();
 }
 
-/**
- * \returns The line telling the user how to create the snapshot repository
- *   on the nodes the controller found without the repository-s3 plugin, empty
- *   when the reply names no such node.
- */
+// The option to add for the nodes the reply names as lacking repository-s3.
 S9sString
 S9sRpcReply::restartNodesHint() const
 {
-    S9sVariantList nodes;
+    S9sVariantList nodes  = contains("nodes_lacking_plugin") ?
+        at("nodes_lacking_plugin").toVariantList() : S9sVariantList();
     S9sString      list;
     S9sString      retval;
-
-    if (contains("nodes_lacking_plugin"))
-        nodes = at("nodes_lacking_plugin").toVariantList();
 
     for (uint idx = 0u; idx < nodes.size(); ++idx)
         list += (idx == 0u ? "" : ",") + nodes[idx].toString();

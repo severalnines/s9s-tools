@@ -1009,15 +1009,8 @@ S9sBusinessLogic::execute()
         {
             success = client.createSnapshotRepository();
             if (options->hasRestartNodesOption())
-            {
-                // A request s9s refused itself stays BadOptions.
-                const bool refused = !success &&
-                    options->exitStatus() == S9sOptions::BadOptions;
-
                 maybeJobRegistered(client, clusterId, success);
-                if (refused)
-                    options->setExitStatus(S9sOptions::BadOptions);
-            } else if (success)
+            else if (success)
             {
                 S9sString hint = client.reply().restartNodesHint();
 
