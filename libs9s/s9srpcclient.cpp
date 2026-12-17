@@ -10278,6 +10278,7 @@ S9sRpcClient::checkSnapshotRepositoryOptions()
 {
     S9sOptions *options  = S9sOptions::instance();
     S9sString   provider = options->cloudProvider();
+    S9sString   credential = options->getString("credential_id");
     S9sString   noName
             = "The snapshot repository name must be specified. "
               "Use: --snapshot-repository";
@@ -10290,7 +10291,9 @@ S9sRpcClient::checkSnapshotRepositoryOptions()
         else if (!options->hasSnapshotRepositoryNameOption())
             error = noName;
     }
-    else if (!options->hasClusterIdOption() && !options->hasClusterNameOption())
+    else if ((!options->hasClusterIdOption() && !options->hasClusterNameOption())
+             || (options->hasRestartNodesOption() && options->clusterName().empty()
+                 && !S9S_CLUSTER_ID_IS_VALID(options->clusterId())))
         error = "The cluster ID or the cluster name must be specified.";
     else if (options->snapshotRepositoryName().empty())
         error = noName;
@@ -10299,8 +10302,13 @@ S9sRpcClient::checkSnapshotRepositoryOptions()
     else if (options->snapshotRepositoryType() != "s3")
         error = "Only the s3 snapshot repository type is supported. "
                 "Use: --snapshot-repo-type=s3";
-    else if (!options->hasCredentialIdOption() || options->credentialId() <= 0)
+    else if (credential.empty())
         error = "The cloud credentials ID of the cluster must be specified.";
+    // credentialId() detects the base, so 010 would be sent as 8.
+    else if (!credential.looksInteger() || credential[0] == '0'
+             || credential.find_first_not_of("0123456789") != S9sString::npos)
+        error = "The cloud credentials ID must be a positive whole number. "
+                "Use: --credential-id=ID";
     else if (!options->hasS3bucketOption() || options->s3bucket().empty())
         error = "The s3 bucket name to use must be specified.";
     else if (!options->hasS3regionOption() || options->s3region().empty())

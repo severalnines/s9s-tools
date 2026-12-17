@@ -38,9 +38,13 @@ NAME = "The snapshot repository name must be specified. Use: --snapshot-reposito
 TYPE = "The snapshot repository type must be specified."
 ONLY_S3 = "Only the s3 snapshot repository type is supported. Use: --snapshot-repo-type=s3"
 CREDENTIAL = "The cloud credentials ID of the cluster must be specified."
+NOT_A_NUMBER = "The cloud credentials ID must be a positive whole number. Use: --credential-id=ID"
+NO_CLUSTER = "The cluster ID or the cluster name must be specified."
 BUCKET = "The s3 bucket name to use must be specified."
 REGION = "The s3 region to use must be specified."
-NO_DATA = "No data received from controller (1, 127.0.0.1:{port} TLS: no): No such file or directory"
+# What follows the colon is the operating system's last error text, which an
+# orderly close does not determine, so only the part before it is compared.
+NO_DATA = "No data received from controller (1, 127.0.0.1:{port} TLS: no): "
 # An answer that closes the connection without a reply.
 DISCONNECT = "disconnect"
 
@@ -129,6 +133,50 @@ class SnapshotRepository(unittest.TestCase):
             for form in ([], ["--restart-nodes=os1"]):
                 self.assertRefusedBeforeLogin(args + ["--cloud-provider=s3"] + form, message)
 
+    def test_credential_id_must_be_a_decimal_number(self):
+        """The id is sent as the controller's integer: anything that is not a
+        whole decimal number above zero, written without a leading zero (the
+        option is read with C's base detection, so 010 would be sent as 8), is
+        refused, in both forms."""
+        for value in ("12abc", "2junk", "1.5", " 2", "2 ", "-2", "+2", "0", "010", "0x10",
+                      "99999999999"):
+            for form in ([], ["--restart-nodes=os1"]):
+                self.assertRefusedBeforeLogin(
+                    CREATE + ["--cloud-provider=s3", f"--credential-id={value}"] + form,
+                    NOT_A_NUMBER)
+
+    def test_credential_id_sent_as_given(self):
+        args = CREATE + ["--cloud-provider=s3", "--credential-id=12"]
+        _, _, calls = self.s9s(args, [dict(request_status="Ok")])
+        self.assertEqual(calls[1]["repository"]["job"]["job_data"]["credential_id"], 12)
+        _, _, calls = self.s9s(args + ["--restart-nodes=os1"],
+                               [dict(request_status="Ok", job=dict(job_id=42))])
+        self.assertEqual(calls[1]["job"]["job_spec"]["job_data"]["credential_id"], 12)
+
+    def test_job_form_needs_a_cluster(self):
+        """The job form is refused without a cluster id above zero or a
+        non-empty cluster name."""
+        job = without(CREATE, "--cluster-id=") + ["--cloud-provider=s3", "--restart-nodes=os1"]
+        for cluster in (["--cluster-id="], ["--cluster-id=abc"], ["--cluster-id=0"],
+                        ["--cluster-id=-1"], ["--cluster-name="],
+                        ["--cluster-id=", "--cluster-name="]):
+            self.assertRefusedBeforeLogin(job + cluster, NO_CLUSTER)
+        _, _, calls = self.s9s(job + ["--cluster-id=", "--cluster-name=es1"],
+                               [dict(request_status="Ok", job=dict(job_id=42))])
+        self.assertEqual(calls[1]["cluster_name"], "es1")
+
+    def test_empty_cluster_id_sent_as_before_without_the_job(self):
+        """The synchronous create and the delete keep the earlier release's
+        behaviour for an empty --cluster-id: the request is sent with
+        cluster_id 0 and the controller answers it."""
+        for args, operation in ((CREATE + ["--cloud-provider=s3"], "snapshotRepository"),
+                                (DELETE, "deleteSnapshotRepository")):
+            with self.subTest(operation=operation):
+                _, _, calls = self.s9s(without(args, "--cluster-id=") + ["--cluster-id="],
+                                       [dict(request_status="Ok")])
+                self.assertEqual(self.operations(calls), [LOGIN, operation])
+                self.assertEqual(calls[1]["cluster_id"], 0)
+
     def test_created(self):
         out, err, calls = self.s9s(CREATE + ["--cloud-provider=s3"], [dict(request_status="Ok")])
         self.assertEqual(out, "Created.\n")
@@ -157,19 +205,24 @@ class SnapshotRepository(unittest.TestCase):
         """The controller closes the connection after the login: the CLI
         prints the error reply as every other request does, and exits 2."""
         no_data = NO_DATA.format(port=self.server.server_port)
-        for args, plain_err, json_err in (
-                (CREATE + ["--cloud-provider=s3"], [no_data], ""),
-                # The delete path prints the error itself and again with the reply.
-                (DELETE, [no_data, no_data], no_data + "\n")):
+        # The delete path prints the error itself and again with the reply.
+        for args, plain_lines, json_lines in ((CREATE + ["--cloud-provider=s3"], 1, 0),
+                                              (DELETE, 2, 1)):
             with self.subTest(args=args[0]):
                 out, err, calls = self.s9s(args, [DISCONNECT], code=2)
                 self.assertEqual(len(calls), 2)
                 self.assertEqual(out, "")
-                self.assertEqual(err.splitlines(), plain_err)
+                self.assertEqual(len(err.splitlines()), plain_lines, err)
+                for line in err.splitlines():
+                    self.assertTrue(line.startswith(no_data), line)
                 out, err, _ = self.s9s(args + ["--print-json"], [DISCONNECT], code=2)
-                self.assertEqual(json.loads(out),
-                                 dict(error_string=no_data, request_status="ConnectError"))
-                self.assertEqual(err, json_err)
+                reply = json.loads(out)
+                self.assertEqual(set(reply), {"error_string", "request_status"})
+                self.assertEqual(reply["request_status"], "ConnectError")
+                self.assertTrue(reply["error_string"].startswith(no_data), reply)
+                self.assertEqual(len(err.splitlines()), json_lines, err)
+                for line in err.splitlines():
+                    self.assertEqual(line, reply["error_string"])
 
     def test_job(self):
         out, err, calls = self.s9s(CREATE + ["--cloud-provider=s3", "--restart-nodes=os1,os2"],

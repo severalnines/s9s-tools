@@ -6793,8 +6793,10 @@ UtS9sRpcClient::testCreateSnapshotRepository()
 
 /**
  * A missing or unsupported --cloud-provider, an empty repository name, a type
- * other than s3, an empty credential id, bucket or region are refused before
- * anything is sent, as bad options, in both forms.
+ * other than s3, a credential id that is not a whole decimal number above
+ * zero, an empty bucket or region, and for the job form a cluster id that is
+ * empty or not above zero are refused before anything is sent, as bad
+ * options.
  */
 bool
 UtS9sRpcClient::testCreateSnapshotRepositoryRefused()
@@ -6809,7 +6811,12 @@ UtS9sRpcClient::testCreateSnapshotRepositoryRefused()
         { "--cloud-provider=s3", "--credential-id=" },
         { "--cloud-provider=s3", "--s3-bucket=" },
         { "--cloud-provider=s3", "--s3-region=" },
-        { "--cloud-provider=s3", "--s3-bucket=", "--restart-nodes=os1" }
+        { "--cloud-provider=s3", "--s3-bucket=", "--restart-nodes=os1" },
+        { "--cloud-provider=s3", "--credential-id=12abc" },
+        { "--cloud-provider=s3", "--credential-id= 2" },
+        { "--cloud-provider=s3", "--credential-id=-2" },
+        { "--cloud-provider=s3", "--credential-id=010", "--restart-nodes=os1" },
+        { "--cloud-provider=s3", "--cluster-id=", "--restart-nodes=os1" }
     };
 
     for (const auto &extra : refused)

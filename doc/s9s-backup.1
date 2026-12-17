@@ -590,8 +590,12 @@ The \fB\-\^\-cluster\-id\fP option identifies the cluster,
 \fB\-\^\-credential\-id\fP the cloud credentials to use,
 \fB\-\^\-s3\-bucket\fP and \fB\-\^\-s3\-region\fP the bucket and its region, and
 \fB\-\^\-cloud\-provider\fP must be \fBaws\fP or \fBs3\fP. When one of these
-is missing or empty, or the type is not s3, s9s refuses the command and sends
-nothing, not even the login.
+is missing or empty, the type is not s3, or the credential id is not a whole
+decimal number above zero written without a leading zero, s9s refuses the
+command and sends nothing, not even the login. \fB\-\^\-cluster\-name\fP may
+replace \fB\-\^\-cluster\-id\fP. An empty \fB\-\^\-cluster\-id\fP is
+refused only with \fB\-\^\-restart\-nodes\fP; without it the request is
+sent with cluster id 0, as in earlier releases, and the controller answers it.
 
 Without \fB\-\^\-restart\-nodes\fP the controller creates the repository at
 once, no job is created, and s9s prints the controller's answer. On OpenSearch
