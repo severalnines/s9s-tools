@@ -25,6 +25,8 @@
 #include "s9saccount.h"
 
 #include <cstdio>
+#include <cstdlib>
+#include <unistd.h>
 #include <cstring>
 
 //#define DEBUG
@@ -52,6 +54,10 @@ UtS9sOptions::runTest(const char *testName)
     PERFORM_TEST(testDefaultControllerPort, retval);
     PERFORM_TEST(testRpcTlsAllModes, retval);
     PERFORM_TEST(testElasticSecurity, retval);
+    PERFORM_TEST(testElasticUpgrade, retval);
+    PERFORM_TEST(testClusterAll, retval);
+    PERFORM_TEST(testElasticConfig, retval);
+    PERFORM_TEST(testElasticDiagnostics, retval);
     PERFORM_TEST(testReadOptions01, retval);
     PERFORM_TEST(testAlarmListHistory, retval);
     PERFORM_TEST(testReadOptions02, retval);
@@ -3302,8 +3308,6 @@ UtS9sOptions::testSnapshotRepositoryRestartNodes()
     return true;
 }
 
-S9S_UNIT_TEST_MAIN(UtS9sOptions)
-
 bool
 UtS9sOptions::testElasticSecurity()
 {
@@ -3328,3 +3332,242 @@ UtS9sOptions::testElasticSecurity()
     S9sOptions::uninit();
     return true;
 }
+
+bool
+UtS9sOptions::testElasticUpgrade()
+{
+    const auto parse = [](const char *action,
+                          const char *id,
+                          const char *mode,
+                          const char *extra)
+    {
+        const char *argv[] = { "/bin/s9s", "cluster", action,   id,
+                               mode,       extra,     "--wait", nullptr };
+        int         argc   = 7;
+        S9sOptions::uninit();
+        return S9sOptions::instance()->readOptions(&argc, (char **)argv);
+    };
+    const char *upgrade = "--upgrade-cluster";
+    const char *id      = "--cluster-id=42";
+    const char *plan    = "--elastic-upgrade-mode=plan";
+    const char *apply   = "--elastic-upgrade-mode=apply";
+    const char *target  = "--elastic-target-version=2.19.1";
+
+    S9S_VERIFY(parse(upgrade, id, plan, "--log"));
+    S9S_VERIFY(S9sOptions::instance()->isLogRequested());
+    S9S_VERIFY(S9sOptions::instance()->isWaitRequested());
+    S9S_VERIFY(parse(upgrade, id, apply, target));
+    S9S_COMPARE(
+            S9sOptions::instance()->getString("elastic_target_version"),
+            "2.19.1");
+    S9S_COMPARE(
+            S9sOptions::instance()->getString("elastic_upgrade_mode"),
+            "apply");
+    S9S_VERIFY(parse(upgrade, id, apply, "--allow-downtime"));
+    S9S_VERIFY(S9sOptions::instance()->getBool("allow_downtime"));
+    S9S_VERIFY(!parse("--list", id, plan, "--log"));
+    S9S_VERIFY(!parse(upgrade, id, target, "--log"));
+    S9S_VERIFY(!parse(upgrade, id, "--allow-downtime", "--log"));
+    S9S_VERIFY(!parse(upgrade, id, "--elastic-upgrade-mode=preview", "--log"));
+    S9S_VERIFY(!parse(upgrade, "--cluster-name=test", apply, "--log"));
+    S9S_VERIFY(!parse(upgrade, "--cluster-id=0", apply, "--log"));
+    S9S_VERIFY(!parse(upgrade, "--cluster-id=42x", apply, "--log"));
+    S9S_VERIFY(!parse(upgrade, "--cluster-id=4294967338", apply, "--log"));
+
+    S9S_VERIFY(
+            !parse(upgrade,
+                   "--cluster-id=99999999999999999999999999",
+                   apply,
+                   "--log"));
+    S9S_VERIFY(!parse(upgrade, id, plan, "--account='unterminated"));
+    S9S_COMPARE(S9sOptions::instance()->exitStatus(), S9sOptions::BadOptions);
+    S9S_VERIFY(S9sOptions::instance()->errorString().contains("--account"));
+    S9S_VERIFY(!parse(upgrade, id, plan, "--admin-password=secret42"));
+    S9S_VERIFY(
+            S9sOptions::instance()->errorString().contains("--admin-password"));
+    S9S_VERIFY(!S9sOptions::instance()->errorString().contains("secret42"));
+    for (const char *extra : { "--force",
+                               "--nodes=host1",
+                               "--upgrade-method=rolling",
+                               "--upgrade-to-version=3.0.0",
+                               "--provider-version=2",
+                               "--delete-old-node",
+                               "--preserve-configuration",
+                               "--upgrade-tmp-port=1111",
+                               "--ucs-port=1111",
+                               "--schedule=tomorrow",
+                               "--dry-run",
+                               "--cluster-id=44",
+                               "--elastic-upgrade-mode=apply",
+                               "--elastic-target-version=",
+                               "--elastic-target-version=2.1",
+                               "--elastic-target-version=2.1.0-beta",
+                               "--elastic-target-version=02.1.0",
+                               "--elastic-target-version=0.1.0",
+                               "--elastic-target-version=1.1.1.1",
+                               "--elastic-target-version=2.1.4294967296",
+                               "host1" })
+    {
+        S9S_VERIFY(!parse(upgrade, id, plan, extra));
+    }
+
+    S9sOptions::uninit();
+    return true;
+}
+
+bool
+UtS9sOptions::testElasticDiagnostics()
+{
+    for (const char *password : { "private42", "user", "--help" })
+    {
+        S9sOptions::uninit();
+        S9sOptions *options = S9sOptions::instance();
+        const char *argv[]  = { "s9s",
+                                "--password",
+                                password,
+                                "cluster",
+                                "--upgrade-cluster",
+                                "--cluster-id=42",
+                                "--elastic-upgrade-mode=plan",
+                                nullptr };
+        int         argc    = 7;
+        S9S_VERIFY(options->readOptions(&argc, (char **)argv));
+        S9S_COMPARE(options->password(), password);
+        S9S_VERIFY(!options->commandLine().contains(password));
+    }
+
+    for (bool separate : { false, true })
+    {
+        S9sOptions::uninit();
+        S9sOptions *options = S9sOptions::instance();
+        const char *argv[]  = { "s9s",
+                                "cluster",
+                                "--upgrade-cluster",
+                                "--cluster-id=42",
+                                "--elastic-upgrade-mode=plan",
+                                separate ? "--password" : "--password=secret42",
+                                separate ? "secret42" : "--log",
+                                nullptr };
+        int         argc    = 7;
+        S9S_VERIFY(options->readOptions(&argc, (char **)argv));
+        S9S_COMPARE(options->password(), "secret42");
+        S9S_VERIFY(!options->commandLine().contains("secret42"));
+    }
+    S9sOptions::uninit();
+    return true;
+}
+
+bool
+UtS9sOptions::testElasticConfig()
+{
+    S9sOptions::uninit();
+    S9sOptions *options = S9sOptions::instance();
+    const char *argv[]
+            = { "s9s",
+                "cluster",
+                "--upgrade-cluster",
+                "--cluster-id=42",
+                "--elastic-upgrade-mode=apply",
+                "--config-file",
+                S9sFile::fileExists("tests/s9s_configs/test_config_03.conf")
+                        ? "tests/s9s_configs/test_config_03.conf"
+                        : "s9s_configs/test_config_03.conf",
+                nullptr };
+    int argc = 7;
+    S9S_VERIFY(options->readOptions(&argc, (char **)argv));
+    S9S_VERIFY(options->loadConfigFiles());
+    S9S_COMPARE(options->controllerHostName(), "test.controller.name");
+    S9S_COMPARE(options->controllerPort(), 42);
+    S9sOptions::uninit();
+    options = S9sOptions::instance();
+    const char *split[]
+            = { "s9s",
+                "cluster",
+                "--upgrade-cluster",
+                "--cluster-id=42",
+                "--elastic-upgrade-mode=plan",
+                "--config-file",
+                S9sFile::fileExists("tests/s9s_configs/controller_split.conf")
+                        ? "tests/s9s_configs/controller_split.conf"
+                        : "s9s_configs/controller_split.conf",
+                nullptr };
+    S9S_VERIFY(options->readOptions(&argc, (char **)split));
+    S9S_VERIFY(options->loadConfigFiles());
+    S9S_COMPARE(options->controllerHostName(), "remote.example.invalid");
+    S9S_COMPARE(options->controllerPort(), 9512);
+    S9S_VERIFY(options->useTls());
+
+    // Reproduce the saved URL added during user creation without creating a
+    // user.
+    char      path[] = "/tmp/s9s-controllers-XXXXXX";
+    const int fd     = mkstemp(path);
+    S9S_VERIFY(fd >= 0);
+    close(fd);
+    struct TempFile
+    {
+            const char *path;
+            ~TempFile() { unlink(path); }
+    } temporary { path };
+    S9sConfigFile   saved = options->m_userConfig;
+    const S9sString url   = options->controllerUrl(false);
+    S9S_COMPARE(url, "https://remote.example.invalid:9512");
+    for (const char *candidate : { url.c_str(),
+                                   "HTTPS://remote.example.invalid:9512",
+                                   "HtTpS://remote.example.invalid:9512",
+                                   "https://remote.example.invalid:9513",
+                                   "https://other.example.invalid:9512" })
+    {
+        saved.setVariable("global", "controller", candidate);
+        S9sString content;
+        saved.build(content);
+        S9S_VERIFY(S9sFile(path).writeTxtFile(content));
+        S9sOptions::uninit();
+        options                                    = S9sOptions::instance();
+        options->m_options["config_file"]          = path;
+        options->m_options["elastic_upgrade_mode"] = "plan";
+        const bool matching = S9sString(candidate).toLower() == url;
+        S9S_VERIFY(options->loadConfigFiles() == matching);
+        if (matching)
+        {
+            S9S_VERIFY(options->useTls());
+            S9S_COMPARE(options->controllerProtocol(), "https");
+        }
+    }
+
+    S9sOptions::uninit();
+    // Exercise the normal two-file lookup with both controller forms.
+    options               = S9sOptions::instance();
+    const auto userFile   = S9sOptions::sm_defaultUserConfigFileName;
+    const auto systemFile = S9sOptions::sm_defaultSystemConfigFileName;
+    S9sOptions::sm_defaultUserConfigFileName
+            = S9sFile::fileExists("tests/s9s_configs/controller_split.conf")
+            ? "tests/s9s_configs/controller_split.conf"
+            : "s9s_configs/controller_split.conf";
+    S9sOptions::sm_defaultSystemConfigFileName
+            = S9sFile::fileExists("tests/s9s_configs/test_config_03.conf")
+            ? "tests/s9s_configs/test_config_03.conf"
+            : "s9s_configs/test_config_03.conf";
+    const bool loaded                          = options->loadConfigFiles();
+    S9sOptions::sm_defaultUserConfigFileName   = userFile;
+    S9sOptions::sm_defaultSystemConfigFileName = systemFile;
+    S9S_VERIFY(loaded);
+    S9S_COMPARE(options->controllerHostName(), "remote.example.invalid");
+    S9S_COMPARE(options->controllerPort(), 9512);
+    S9sOptions::uninit();
+    return true;
+}
+
+bool
+UtS9sOptions::testClusterAll()
+{
+    S9sOptions::uninit();
+    S9sOptions *options = S9sOptions::instance();
+    const char *argv[]  = { "s9s", "cluster", "--list", "--all", nullptr };
+    int         argc    = 4;
+    S9S_VERIFY(options->readOptions(&argc, (char **)argv));
+    S9S_VERIFY(options->isAllPoolRequested());
+    S9sOptions::uninit();
+    return true;
+}
+
+S9S_UNIT_TEST_MAIN(UtS9sOptions)

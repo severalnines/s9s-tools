@@ -585,6 +585,7 @@ class S9sRpcClient
             ShardClusterRefused
         };
 
+        bool              checkElasticUpgradeCluster(int clusterId);
         ShardClusterCheck checkShardCluster(const S9sString &option);
 
         bool openBaoServiceJob(

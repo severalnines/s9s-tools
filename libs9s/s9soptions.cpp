@@ -33,6 +33,10 @@
 #include <sys/ioctl.h>
 #include <stdio.h>
 #include <cstdlib>
+#include <cerrno>
+#include <vector>
+#include <climits>
+#include <set>
 #include <getopt.h>
 #include <stdarg.h>
 #include <unistd.h>
@@ -268,6 +272,9 @@ enum S9sOptionType
     OptionDeleteDatabase,
     OptionAvailableUpgrades,
     OptionUpgradeCluster,
+    OptionElasticUpgradeMode,
+    OptionElasticTargetVersion,
+    OptionAllowDowntime,
     OptionCheckPkgUpgrades,
     OptionListDatabases,
     OptionListFiles,
@@ -738,7 +745,7 @@ S9sOptions::createConfigFiles()
     if (!userDir.exists())
         return;
 
-    if (userFile.exists())
+    if (!configFile().empty() || userFile.exists())
         return;
 
     userFile.fprintf("[global]\n");
@@ -865,6 +872,39 @@ S9sOptions::loadConfigFiles()
     m_userConfig   = S9sConfigFile();
     m_systemConfig = S9sConfigFile();
 
+    const auto validController = [this]()
+    {
+        if (getString("elastic_upgrade_mode").empty()
+            || m_options.contains("controller"))
+            return true;
+        for (auto *config : { &m_userConfig, &m_systemConfig })
+        {
+            const auto url  = config->variableValue("controller").toLower();
+            const auto host = config->variableValue("controller_host_name");
+            if (url.empty() && host.empty())
+                continue;
+            if (url.empty() || host.empty())
+                return true;
+            // User creation also saves controllerUrl(false).
+            auto       scheme = controllerSetting("controller_protocol");
+            const auto tls    = controllerSetting("rpc_tls");
+            if (scheme.empty())
+                scheme = tls.empty() || tls.toBoolean() ? "https" : "http";
+            // Match configuredControllerPort() before the saved URL is parsed.
+            auto port = m_userConfig.variableValue("controller_port");
+            if (port.empty())
+                port = m_systemConfig.variableValue("controller_port");
+            if (port.empty())
+                port = std::to_string(DefaultControllerPort);
+            const auto base = S9sString(scheme + "://" + host).toLower();
+            if (url == base || url == base + ":" + port)
+                return true;
+            PRINT_ERROR("Conflicting controller and controller_host_name.");
+            return false;
+        }
+        return true;
+    };
+
     /*
      * If the user specified a config file name in the command line we load that
      * config file and nothing else.
@@ -884,6 +924,14 @@ S9sOptions::loadConfigFiles()
             return false;
         }
 
+        if (!userConfig.readTxtFile(content))
+        {
+            PRINT_ERROR(
+                    "Error reading configuration file: %s",
+                    STR(userConfig.errorString()));
+            return false;
+        }
+
         S9S_DEBUG("1: Parsing '%s'.", STR(userConfig.path()));
         success = m_userConfig.parse(STR(content));
         if (!success)
@@ -895,7 +943,7 @@ S9sOptions::loadConfigFiles()
             return false;
         }
 
-        return true;
+        return validController();
     }
 
     /*
@@ -952,7 +1000,7 @@ S9sOptions::loadConfigFiles()
         }
     }
 
-    return true;
+    return validController();
 }
 
 /**
@@ -984,7 +1032,7 @@ S9sOptions::setController(
                 STR(regexp[2]));
                 */
 
-        m_options["controller_protocol"] = regexp[1];
+        m_options["controller_protocol"] = regexp[1].toLower();
         myUrl = regexp[2];
     }
  
@@ -1011,6 +1059,16 @@ S9sOptions::setController(
             STR(m_options["controller_path"].toString()));
 }
 
+// Resolve split settings before a saved controller URL can mask them.
+S9sString
+S9sOptions::controllerSetting(const char *key) const
+{
+    if (m_options.contains(key))
+        return getString(key);
+    const auto value = m_userConfig.variableValue(key);
+    return value.empty() ? m_systemConfig.variableValue(key) : value;
+}
+
 void
 S9sOptions::checkController()
 {
@@ -1020,15 +1078,24 @@ S9sOptions::checkController()
     S9sString tmp;
 
     tmp = m_userConfig.variableValue("controller");
-    if (tmp.empty())
+    if (tmp.empty()
+        && m_userConfig.variableValue("controller_host_name").empty())
         tmp = m_systemConfig.variableValue("controller");
 
     // The built-in default has no port, so controllerPort() can tell the
     // default port apart from a configured one.
     if (!tmp.empty())
         setController(tmp);
-    else
+    else if (
+            m_userConfig.variableValue("controller_host_name").empty()
+            && m_systemConfig.variableValue("controller_host_name").empty())
         setController("https://localhost");
+    else if (
+            m_userConfig.variableValue("controller_protocol").empty()
+            && m_systemConfig.variableValue("controller_protocol").empty()
+            && m_userConfig.variableValue("rpc_tls").empty()
+            && m_systemConfig.variableValue("rpc_tls").empty())
+        m_options["controller_protocol"] = "https";
 }
 
 /**
@@ -1063,20 +1130,8 @@ S9sOptions::controllerHostName()
 S9sString
 S9sOptions::controllerProtocol()
 {
-    S9sString  retval;
-    
     checkController();
-    if (m_options.contains("controller_protocol"))
-    {
-        retval = m_options.at("controller_protocol").toString();
-    } else {
-        retval = m_userConfig.variableValue("controller_protocol");
-
-        if (retval.empty())
-            retval = m_systemConfig.variableValue("controller_protocol");
-    }
-
-    return retval;
+    return controllerSetting("controller_protocol").toLower();
 }
 
 /**
@@ -1177,7 +1232,8 @@ S9sOptions::controllerUrl(
 S9sString
 S9sOptions::configFile() const
 {
-    return getString("config_file");
+    return m_options.contains("config_file") ? getString("config_file")
+                                             : getString("config-file");
 }
 
 /**
@@ -8163,22 +8219,8 @@ S9sOptions::isWarning() const
 bool
 S9sOptions::useTls()
 {
-    S9sString retval;
-
-    if (controllerProtocol() == "https")
-        return true;
-
-    if (m_options.contains("rpc_tls"))
-    {
-        retval = m_options.at("rpc_tls").toString();
-    } else {
-        retval = m_userConfig.variableValue("rpc_tls");
-
-        if (retval.empty())
-            retval = m_systemConfig.variableValue("rpc_tls");
-    }
-
-    return retval.toBoolean();
+    return controllerProtocol() == "https"
+            || controllerSetting("rpc_tls").toBoolean();
 }
 /**
  * \returns a human readable error description stored inside the object.
@@ -8258,15 +8300,8 @@ S9sOptions::readOptions(
     if (*argc > 1 && S9sString(argv[1]) == "elastic")
         return readElasticOptions(*argc, argv);
 
-    // Reconstructing the command line from argv[]. This is used for debugging.
-    m_allOptions = "";
-    for (int idx = 0; argv[idx] != NULL; ++idx)
-    {
-        if (!m_allOptions.empty())
-            m_allOptions += " ";
-
-        m_allOptions += argv[idx];
-    }
+    // Diagnostic logs must never include raw credentials or reset tokens.
+    m_allOptions = S9sFile::basename(argv[0]);
 
     if (*argc < 2)
     {
@@ -8292,6 +8327,17 @@ S9sOptions::readOptions(
         if (argv[n] == NULL)
             break;
 
+        const S9sString arg = argv[n];
+        if (arg == "--password" || arg == "--new-password" || arg == "--token"
+            || arg == "--old-password" || arg == "--controller"
+            || arg == "--cmon-user" || arg == "--config-file"
+            || arg == "--private-key-file" || arg == "--log-file"
+            || arg == "--cluster-id" || arg == "--elastic-upgrade-mode"
+            || arg == "--elastic-target-version")
+        {
+            ++n;
+            continue;
+        }
         if (argv[n][0] == '-')
             continue;
         
@@ -8302,6 +8348,7 @@ S9sOptions::readOptions(
         if (!retval)
             return retval;
 
+        m_allOptions += S9sString(" ") + argv[n];
         break;
     }
     switch (m_operationMode)
@@ -8570,7 +8617,6 @@ S9sOptions::setMode(
 {
     bool retval = true;
    
-    S9S_DEBUG("*** modeName: '%s'", STR(modeName));
     if (m_modes.contains(modeName))
     {
         m_operationMode = m_modes.at(modeName);
@@ -8581,7 +8627,7 @@ S9sOptions::setMode(
     } else if (!modeName.empty())
     {
         // There is a mode, but it is not supported or invalid.
-        m_errorMessage.sprintf("The '%s' is not a valid mode.", STR(modeName));
+        m_errorMessage = "Invalid command mode.";
         m_exitStatus = BadOptions;
         retval = false;
     } else {
@@ -9182,6 +9228,14 @@ S9sOptions::printHelpCluster()
 "  --sync                     Synchronize cluster list with UI Frontend.\n"
 "  --uninstall-cmonagents     Starts a job to remove Cmon Agents (TopQuery Monitoring) from the nodes.\n"
 "  --upgrade-cluster          Upgrade database software on the cluster.\n"
+"  --elastic-upgrade-mode=plan|apply   Preview or run an "
+           "Elasticsearch or\n"
+           "                                      OpenSearch upgrade by "
+           "cluster ID.\n"
+           "  --elastic-target-version=X.Y.Z      Pin an exact package "
+           "release.\n"
+           "  --allow-downtime                    Accept downtime for this "
+           "upgrade.\n"
 
 
 "\n"
@@ -16507,6 +16561,40 @@ S9sOptions::checkOptionsMetaType()
     return true;
 }
 
+// Match the controller's three unsigned decimal components, with a positive
+// major version and no leading zeros or package suffixes.
+static bool
+validElasticTarget(const S9sString &target)
+{
+    size_t pos = 0;
+    for (int part = 0; part < 3; ++part)
+    {
+        if (part)
+        {
+            if (pos == target.size() || target[pos] != '.')
+                return false;
+            ++pos;
+        }
+
+        const size_t start = pos;
+        unsigned     value = 0;
+        while (pos < target.size() && target[pos] >= '0' && target[pos] <= '9')
+        {
+            const unsigned digit = target[pos++] - '0';
+            if (value > (UINT_MAX - digit) / 10)
+                return false;
+
+            value = value * 10 + digit;
+        }
+
+        if (pos == start || (!part && !value)
+            || (pos - start > 1 && target[start] == '0'))
+            return false;
+    }
+
+    return pos == target.size();
+}
+
 /**
  * Reads the command line options in "cluster" mode.
  */
@@ -16539,6 +16627,7 @@ S9sOptions::readOptionsCluster(
         { "log-file",         required_argument, 0, OptionLogFile         },
 
         // Other options
+        { "all", no_argument, 0, OptionAllPool },
         { "all-pool",         no_argument,       0, OptionAllPool         },
         { "exclude-hosts-info", optional_argument, 0, OptionExcludeHostsInfo },
         { "exclude-sheet-info", optional_argument, 0, OptionExcludeSheetInfo },
@@ -16562,6 +16651,15 @@ S9sOptions::readOptionsCluster(
         { "delete-database",  no_argument,       0, OptionDeleteDatabase  },
         { "available-upgrades",  no_argument,    0, OptionAvailableUpgrades  },
         { "upgrade-cluster",  no_argument,       0, OptionUpgradeCluster  },
+        { "elastic-upgrade-mode",
+          required_argument,
+          0,
+          OptionElasticUpgradeMode },
+        { "elastic-target-version",
+          required_argument,
+          0,
+          OptionElasticTargetVersion },
+        { "allow-downtime", no_argument, 0, OptionAllowDowntime },
         { "check-pkg-upgrades",  no_argument,    0, OptionCheckPkgUpgrades  },
         { "create",           no_argument,       0, OptionCreate          },
         { "create-report",    no_argument,       0, OptionCreateReport    },
@@ -16799,11 +16897,21 @@ S9sOptions::readOptionsCluster(
         { 0, 0, 0, 0 }
     };
 
+    std::set<int> seen;
+    struct Argument
+    {
+            int         code;
+            const char *name;
+            char       *value;
+    };
+    std::vector<Argument> arguments;
+    bool          repeated = false;
+    S9sString     idText;
     optind = 0;
     //opterr = 0;
     for (;;)
     {
-        int option_index = 0;
+        int option_index = -1;
         c = getopt_long(
                 argc, argv, "hvc:t:VLli:", 
                 long_options, &option_index);
@@ -16811,6 +16919,59 @@ S9sOptions::readOptionsCluster(
         if (c == -1)
             break;
 
+        arguments.push_back(
+                { c,
+                  option_index < 0 ? nullptr : long_options[option_index].name,
+                  optarg });
+        if (!seen.insert(c).second)
+            repeated = true;
+    }
+
+    // Check eligibility before invoking a command-specific value parser,
+    // even if the upgrade mode comes after the unsupported option.
+    const bool elastic = seen.count(OptionElasticUpgradeMode)
+            || seen.count(OptionElasticTargetVersion)
+            || seen.count(OptionAllowDowntime);
+    for (const auto &argument : arguments)
+    {
+        // Only connection, display and job metadata may accompany these flags.
+        static const std::set<int> allowed = { OptionUpgradeCluster,
+                                               OptionElasticUpgradeMode,
+                                               OptionElasticTargetVersion,
+                                               OptionAllowDowntime,
+                                               'i',
+                                               'c',
+                                               'u',
+                                               'p',
+                                               'G',
+                                               'h',
+                                               'l',
+                                               'v',
+                                               OptionDebug,
+                                               OptionPrivateKeyFile,
+                                               OptionRpcTls,
+                                               OptionPrintJson,
+                                               OptionPrintRequest,
+                                               OptionColor,
+                                               OptionConfigFile,
+                                               OptionLogFile,
+                                               OptionBatch,
+                                               OptionWait,
+                                               OptionJobTitle,
+                                               OptionJobTags };
+        c                                  = argument.code;
+        if (elastic && !allowed.count(c))
+        {
+            if (argument.name)
+                m_errorMessage.sprintf(
+                        "Unsupported elastic upgrade option --%s.",
+                        argument.name);
+            else
+                m_errorMessage = "Unsupported elastic upgrade option.";
+            m_exitStatus = BadOptions;
+            return false;
+        }
+        char *optarg = argument.value;
         switch (c)
         {
             case OptionHelp:
@@ -17057,6 +17218,18 @@ S9sOptions::readOptionsCluster(
                 m_options["available_upgrades"] = true;
                 break;
 
+            case OptionElasticUpgradeMode:
+                m_options["elastic_upgrade_mode"] = optarg;
+                break;
+
+            case OptionElasticTargetVersion:
+                m_options["elastic_target_version"] = optarg;
+                break;
+
+            case OptionAllowDowntime:
+                m_options["allow_downtime"] = true;
+                break;
+
             case OptionUpgradeCluster:
                 // --upgrade-cluster
                 m_options["upgrade_cluster"] = true;
@@ -17222,7 +17395,7 @@ S9sOptions::readOptionsCluster(
 
             case 'i':
                 // -i, --cluster-id=ID
-                m_options["cluster_id"] = atoi(optarg);
+                idText = optarg;
                 break;
             
             case 'n':
@@ -18031,6 +18204,49 @@ S9sOptions::readOptionsCluster(
     {
         m_extraArguments << argv[idx];
     }
+
+    if (elastic)
+    {
+        const S9sString            mode    = getString("elastic_upgrade_mode");
+        char                      *end     = nullptr;
+        errno                              = 0;
+        const long id        = std::strtol(idText.c_str(), &end, 10);
+        const bool invalidId = errno || *end || id <= 0 || id > INT_MAX
+                || idText != std::to_string(id);
+        if (!isUpgradeClusterRequested() || (mode != "plan" && mode != "apply"))
+            m_errorMessage
+                    = "Use --upgrade-cluster with --elastic-upgrade-mode=plan "
+                      "or apply.";
+        else if (invalidId)
+            m_errorMessage
+                    = "Elastic upgrades require a positive --cluster-id.";
+        else if (
+                seen.count(OptionElasticTargetVersion)
+                && !validElasticTarget(getString("elastic_target_version")))
+            m_errorMessage
+                    = "Use an exact X.Y.Z release for "
+                      "--elastic-target-version.";
+        else if (repeated || !m_extraArguments.empty())
+            m_errorMessage
+                    = "Elastic upgrades do not accept repeated or positional "
+                      "arguments.";
+        else if (seen.count(OptionConfigFile) && configFile().empty())
+            m_errorMessage = "Specify a nonempty --config-file path.";
+        else if (seen.count(OptionConfigFile) && getenv("S9S_IGNORE_CONFIG"))
+            m_errorMessage = "--config-file conflicts with S9S_IGNORE_CONFIG.";
+        else
+            m_options["cluster_id"] = static_cast<int>(id);
+
+        if (!m_errorMessage.empty())
+        {
+            m_exitStatus = BadOptions;
+            return false;
+        }
+    }
+    else if (seen.count('i'))
+        // Other cluster commands still accept a leading decimal prefix.
+        m_options["cluster_id"]
+                = static_cast<int>(std::strtol(idText.c_str(), nullptr, 10));
 
     return true;
 }
