@@ -60,6 +60,13 @@ S9sBusinessLogic::execute()
     if (options->isControllerPortDefault())
         client.setFallbackPort(S9sOptions::DeprecatedControllerPort);
 
+    // Refused by the client: nothing is sent, not even the login.
+    if (options->isBackupOperation()
+        && (options->isCreateSnapshotRepositoryRequested()
+            || options->isDeleteSnapshotRepositoryRequested())
+        && !client.checkSnapshotRepositoryOptions())
+        return;
+
     /*
      * Authenticating... maybe.
      */
@@ -1010,20 +1017,29 @@ S9sBusinessLogic::execute()
             success = client.createSnapshotRepository();
             if (options->hasRestartNodesOption())
                 maybeJobRegistered(client, clusterId, success);
-            else if (success)
+            else
             {
-                S9sString hint = client.reply().restartNodesHint();
+                S9sRpcReply    reply = client.reply();
+                S9sVariantList list
+                        = reply.valueByPath("messages").toVariantList();
+                bool text = !options->isJsonRequested();
 
-                client.printMessages("Created.", true);
-                if (!hint.empty() && !options->isJsonRequested()
+                // The controller's error once, as error_string, not again as
+                // its one message.
+                if (text && !reply.isOk() && list.size() == 1u
+                    && list[0].toString() == reply.errorString())
+                    reply.erase("messages");
+
+                if (success)
+                    reply.printMessages("Created.");
+                else
+                    client.printMessages("Failed", false);
+
+                if (!reply.restartNodesHint().empty() && text
                     && !options->isBatchRequested())
-                    PRINT_ERROR("%s", STR(hint));
+                    PRINT_ERROR("%s", STR(reply.restartNodesHint()));
 
                 client.setExitStatus();
-            }
-            else if (options->exitStatus() != S9sOptions::BadOptions)
-            {
-                PRINT_ERROR("%s", STR(client.errorString()));
             }
         } else if (options->isListSnapshotRepositoryRequested())
         {
@@ -1032,11 +1048,8 @@ S9sBusinessLogic::execute()
         } else if (options->isDeleteSnapshotRepositoryRequested())
         {
             success = deleteSnapshotRepository(client);
-            if (success)
-            {
-                client.printMessages("Deleted.", true);
-                client.setExitStatus();
-            }
+            client.printMessages(success ? "Deleted." : "Failed",success);
+            client.setExitStatus();
         } else if (options->isListPgBackRestRepositoriesRequested())
         {
             printPgBackRestRepositories(client);

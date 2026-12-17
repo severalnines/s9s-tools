@@ -6746,11 +6746,26 @@ UtS9sRpcClient::testCreateSnapshotRepository()
             job.at("description").toString(),
             "Snapshot repository created by s9s-tools on elasticsearch "
             "cluster");
-    S9S_COMPARE(
-            joinKeys(jobData),
-            "cloud_only,compression,credential_id,description,s3_region,"
-            "snapshot_repository,snapshot_repository_type,ssh_keyfile,"
-            "upload_backup_data_to_cloud_storage");
+    S9sVariantMap osCredentials;
+    S9sVariantMap expected;
+
+    addOsCredentials(osCredentials);
+    expected = osCredentials;
+    for (const char *key : { "cloud_only",
+                             "compression",
+                             "credential_id",
+                             "description",
+                             "s3_region",
+                             "snapshot_repository",
+                             "snapshot_repository_type",
+                             "upload_backup_data_to_cloud_storage" })
+        expected[key] = true;
+
+    S9S_COMPARE(joinKeys(jobData), joinKeys(expected));
+    for (const S9sString &key : osCredentials.keys())
+        S9S_COMPARE(
+                jobData.at(key).toString(),
+                osCredentials.at(key).toString());
     S9S_VERIFY(jobData.at("cloud_only").isBoolean());
     S9S_VERIFY(!jobData.at("cloud_only").toBoolean());
     S9S_VERIFY(jobData.at("compression").toBoolean());
@@ -6777,17 +6792,25 @@ UtS9sRpcClient::testCreateSnapshotRepository()
 }
 
 /**
- * A missing or unsupported --cloud-provider is refused before anything is
- * sent, as bad options.
+ * A missing or unsupported --cloud-provider, an empty repository name, a type
+ * other than s3, an empty credential id, bucket or region are refused before
+ * anything is sent, as bad options, in both forms.
  */
 bool
 UtS9sRpcClient::testCreateSnapshotRepositoryRefused()
 {
-    const std::vector<const char *> refused[]
-            = { { },
-                { "--cloud-provider=gcs" },
-                { "--cloud-provider=" },
-                { "--cloud-provider=gcs", "--restart-nodes=os1" } };
+    const std::vector<const char *> refused[] = {
+        { },
+        { "--cloud-provider=gcs" },
+        { "--cloud-provider=" },
+        { "--cloud-provider=gcs", "--restart-nodes=os1" },
+        { "--cloud-provider=s3", "--snapshot-repository=" },
+        { "--cloud-provider=s3", "--snapshot-repo-type=fs" },
+        { "--cloud-provider=s3", "--credential-id=" },
+        { "--cloud-provider=s3", "--s3-bucket=" },
+        { "--cloud-provider=s3", "--s3-region=" },
+        { "--cloud-provider=s3", "--s3-bucket=", "--restart-nodes=os1" }
+    };
 
     for (const auto &extra : refused)
     {

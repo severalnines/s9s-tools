@@ -589,8 +589,9 @@ The \fB\-\^\-cluster\-id\fP option identifies the cluster,
 \fB\-\^\-snapshot\-repository\fP the repository name,
 \fB\-\^\-credential\-id\fP the cloud credentials to use,
 \fB\-\^\-s3\-bucket\fP and \fB\-\^\-s3\-region\fP the bucket and its region, and
-\fB\-\^\-cloud\-provider\fP must be \fBaws\fP or \fBs3\fP. Without these s9s
-refuses the command and sends nothing.
+\fB\-\^\-cloud\-provider\fP must be \fBaws\fP or \fBs3\fP. When one of these
+is missing or empty, or the type is not s3, s9s refuses the command and sends
+nothing, not even the login.
 
 Without \fB\-\^\-restart\-nodes\fP the controller creates the repository at
 once, no job is created, and s9s prints the controller's answer. On OpenSearch

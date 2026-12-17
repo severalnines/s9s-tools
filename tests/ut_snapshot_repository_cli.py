@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Offline tests of s9s backup --create-snapshot-repository against a fake
-controller on loopback: what is sent, what is printed and the exit code."""
+"""Offline tests of s9s backup --create-snapshot-repository and
+--delete-snapshot-repository against a fake controller on loopback: every
+request sent (the login included), what is printed and the exit code."""
 import json
 import os
 import subprocess
@@ -15,8 +16,16 @@ BINARY = ROOT / "s9s" / "s9s"
 CREATE = ["--create-snapshot-repository", "--cluster-id=1", "--snapshot-repository=r1",
           "--snapshot-repo-type=s3", "--credential-id=2", "--s3-bucket=b",
           "--s3-region=eu-west-1"]
-MESSAGE = "Nodes os1, os2 lack the repository-s3 plugin."
-REFUSAL = dict(request_status="InvalidRequest", error_string=MESSAGE,
+DELETE = ["--delete-snapshot-repository", "--cluster-id=1", "--snapshot-repository=r1"]
+LOGIN = "authenticateWithPassword"
+# The controller's refusal when nodes have not loaded repository-s3, as
+# CmonRpcV2Backup::setSnapshotRepositoryCreationRefusal() fills it: the text
+# is both the error_string and the one entry of messages.
+MESSAGE = ("The repository-s3 plugin is not loaded on os1, os2. Loading it needs a restart of "
+           "these nodes, so the repository was not created. Create it with the "
+           "create_snapshot_repository job, with nodes_to_restart set to these nodes: the job "
+           "installs the plugin, restarts the nodes one at a time and creates the repository.")
+REFUSAL = dict(request_status="InvalidRequest", error_string=MESSAGE, messages=[MESSAGE],
                nodes_lacking_plugin=["os1", "os2"],
                required_job_command="create_snapshot_repository")
 HINT = ("Run the command again with --restart-nodes=os1,os2 to install the plugin on these "
@@ -24,6 +33,20 @@ HINT = ("Run the command again with --restart-nodes=os1,os2 to install the plugi
 NO_LIST = ("The --restart-nodes option needs the nodes to restart, e.g. "
            "--restart-nodes=host1,host2. Run the command without it to see the nodes that "
            "lack the repository-s3 plugin.")
+PROVIDER = "The --cloud-provider=aws or --cloud-provider=s3 option must be specified."
+NAME = "The snapshot repository name must be specified. Use: --snapshot-repository"
+TYPE = "The snapshot repository type must be specified."
+ONLY_S3 = "Only the s3 snapshot repository type is supported. Use: --snapshot-repo-type=s3"
+CREDENTIAL = "The cloud credentials ID of the cluster must be specified."
+BUCKET = "The s3 bucket name to use must be specified."
+REGION = "The s3 region to use must be specified."
+NO_DATA = "No data received from controller (1, 127.0.0.1:{port} TLS: no): No such file or directory"
+# An answer that closes the connection without a reply.
+DISCONNECT = "disconnect"
+
+
+def without(args, prefix):
+    return [a for a in args if not a.startswith(prefix)]
 
 
 class Rpc(BaseHTTPRequestHandler):
@@ -32,12 +55,15 @@ class Rpc(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.calls.append((self.path, body))
         if self.path.startswith("/v2/auth"):
             data = dict(request_status="Ok", user=dict(user_name="admin", user_id=3))
         else:
-            self.server.calls.append((self.path, body))
             data = self.server.answers.pop(0) if self.server.answers else dict(
                 request_status="InvalidRequest", error_string="unexpected request")
+        if data == DISCONNECT:
+            self.close_connection = True
+            return
         raw = json.dumps(dict(data, request_id=body.get("request_id"))).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(raw)))
@@ -57,9 +83,12 @@ class SnapshotRepository(unittest.TestCase):
         cls.addClassCleanup(server.shutdown)
 
     def s9s(self, args, answers=(), code=0):
+        """Returns stdout, stderr and the body of every request, the login included."""
         self.server.calls, self.server.answers = [], list(answers)
         library = str(ROOT / "libs9s") + os.pathsep + os.environ.get("LD_LIBRARY_PATH", "")
-        env = dict(os.environ, HOME=self.home, LD_LIBRARY_PATH=library)
+        # No configuration, debug or request-dump setting of the machine applies.
+        env = {key: value for key, value in os.environ.items() if not key.startswith("S9S_")}
+        env.update(HOME=self.home, LD_LIBRARY_PATH=library, S9S_IGNORE_CONFIG="1")
         argv = [BINARY, "backup", f"--controller=http://127.0.0.1:{self.server.server_port}",
                 "--cmon-user=admin", "--password=fixture", *args]
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=20, env=env)
@@ -67,26 +96,55 @@ class SnapshotRepository(unittest.TestCase):
         self.assertFalse(self.server.answers, "a canned reply was not asked for")
         return proc.stdout, proc.stderr, [body for _, body in self.server.calls]
 
-    def test_provider_refused_nothing_sent(self):
-        for extra in ([], ["--cloud-provider=gcs"], ["--cloud-provider=gcs", "--restart-nodes=os1"]):
-            with self.subTest(extra=extra):
-                out, err, calls = self.s9s(CREATE + extra, code=6)
+    def operations(self, calls):
+        return [call["operation"] for call in calls]
+
+    def assertRefusedBeforeLogin(self, args, message):
+        """Refused by the client: exit 6, the reason once on stderr, nothing on
+        stdout (no earlier reply printed as the result) and no request at all."""
+        for extra in ([], ["--print-json"]):
+            with self.subTest(args=args, extra=extra):
+                out, err, calls = self.s9s(args + extra, code=6)
                 self.assertEqual(calls, [])
-                self.assertNotIn("Created.", out)
-                self.assertIn("--cloud-provider=aws or --cloud-provider=s3", err)
+                self.assertEqual(out, "")
+                self.assertEqual(err, message + "\n")
+
+    def test_provider_refused_before_login(self):
+        for extra in ([], ["--cloud-provider=gcs"], ["--cloud-provider=gcs", "--restart-nodes=os1"]):
+            self.assertRefusedBeforeLogin(CREATE + extra, PROVIDER)
+
+    def test_invalid_options_refused_before_login(self):
+        cases = [(without(CREATE, "--snapshot-repository="), NAME),
+                 (CREATE + ["--snapshot-repository="], NAME),
+                 (without(CREATE, "--snapshot-repo-type="), TYPE),
+                 (CREATE + ["--snapshot-repo-type=fs"], ONLY_S3),
+                 (CREATE + ["--snapshot-repo-type="], ONLY_S3),
+                 (without(CREATE, "--credential-id="), CREDENTIAL),
+                 (CREATE + ["--credential-id="], CREDENTIAL),
+                 (without(CREATE, "--s3-bucket="), BUCKET),
+                 (CREATE + ["--s3-bucket="], BUCKET),
+                 (without(CREATE, "--s3-region="), REGION),
+                 (CREATE + ["--s3-region="], REGION)]
+        for args, message in cases:
+            for form in ([], ["--restart-nodes=os1"]):
+                self.assertRefusedBeforeLogin(args + ["--cloud-provider=s3"] + form, message)
 
     def test_created(self):
         out, err, calls = self.s9s(CREATE + ["--cloud-provider=s3"], [dict(request_status="Ok")])
         self.assertEqual(out, "Created.\n")
-        self.assertEqual([c["operation"] for c in calls], ["snapshotRepository"])
+        self.assertEqual(err, "")
+        self.assertEqual(self.operations(calls), [LOGIN, "snapshotRepository"])
 
     def test_refusal_names_the_option(self):
+        # The controller's text once, on stderr where error_string goes, then the hint.
         out, err, _ = self.s9s(CREATE + ["--cloud-provider=s3"], [REFUSAL], code=2)
         self.assertEqual(out, "")
         self.assertEqual(err.splitlines(), [MESSAGE, HINT])
         out, err, _ = self.s9s(CREATE + ["--cloud-provider=s3", "--print-json"], [REFUSAL], code=2)
-        self.assertEqual(json.loads(out)["nodes_lacking_plugin"], ["os1", "os2"])
-        self.assertNotIn("--restart-nodes", err)
+        reply = json.loads(out)
+        self.assertEqual(reply["nodes_lacking_plugin"], ["os1", "os2"])
+        self.assertEqual(reply["messages"], [MESSAGE])
+        self.assertEqual(err, "")
 
     def test_failure(self):
         out, err, _ = self.s9s(CREATE + ["--cloud-provider=s3"],
@@ -95,20 +153,38 @@ class SnapshotRepository(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertEqual(err.splitlines(), ["Access denied."])
 
+    def test_disconnect_prints_the_error_reply(self):
+        """The controller closes the connection after the login: the CLI
+        prints the error reply as every other request does, and exits 2."""
+        no_data = NO_DATA.format(port=self.server.server_port)
+        for args, plain_err, json_err in (
+                (CREATE + ["--cloud-provider=s3"], [no_data], ""),
+                # The delete path prints the error itself and again with the reply.
+                (DELETE, [no_data, no_data], no_data + "\n")):
+            with self.subTest(args=args[0]):
+                out, err, calls = self.s9s(args, [DISCONNECT], code=2)
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(out, "")
+                self.assertEqual(err.splitlines(), plain_err)
+                out, err, _ = self.s9s(args + ["--print-json"], [DISCONNECT], code=2)
+                self.assertEqual(json.loads(out),
+                                 dict(error_string=no_data, request_status="ConnectError"))
+                self.assertEqual(err, json_err)
+
     def test_job(self):
         out, err, calls = self.s9s(CREATE + ["--cloud-provider=s3", "--restart-nodes=os1,os2"],
                                    [dict(request_status="Ok", job=dict(job_id=42))])
         self.assertEqual(out, "Job with ID 42 registered.\n")
-        self.assertEqual([c["operation"] for c in calls], ["createJobInstance"])
-        spec = calls[0]["job"]["job_spec"]
+        self.assertEqual(self.operations(calls), [LOGIN, "createJobInstance"])
+        spec = calls[1]["job"]["job_spec"]
         self.assertEqual(spec["command"], "create_snapshot_repository")
         self.assertEqual(spec["job_data"]["nodes_to_restart"], ["os1", "os2"])
         self.assertNotIn("allow_downtime", spec["job_data"])
         out, err, calls = self.s9s(
             CREATE + ["--cloud-provider=s3", "--restart-nodes=os1", "--allow-downtime"],
-            [dict(REFUSAL, error_string="Job refused.")], code=2)
-        self.assertIs(calls[0]["job"]["job_spec"]["job_data"]["allow_downtime"], True)
-        self.assertIn("Job refused.", err)
+            [dict(request_status="Ok", job=dict(job_id=43))])
+        self.assertEqual(out, "Job with ID 43 registered.\n")
+        self.assertIs(calls[1]["job"]["job_spec"]["job_data"]["allow_downtime"], True)
 
     def test_job_wait(self):
         args = CREATE + ["--cloud-provider=s3", "--restart-nodes=os1", "--wait"]
@@ -118,9 +194,9 @@ class SnapshotRepository(unittest.TestCase):
                 # The wait reads the job once for its state and once more when it ended.
                 out, err, calls = self.s9s(args, [dict(request_status="Ok", job=dict(job_id=42))]
                                            + [dict(request_status="Ok", job=job)] * 2, code=code)
-                self.assertEqual([c["operation"] for c in calls],
-                                 ["createJobInstance", "getJobInstance", "getJobInstance"])
-                self.assertEqual({c["job_id"] for c in calls[1:]}, {42})
+                self.assertEqual(self.operations(calls),
+                                 [LOGIN, "createJobInstance", "getJobInstance", "getJobInstance"])
+                self.assertEqual({c["job_id"] for c in calls[2:]}, {42})
 
     def test_restart_nodes_needs_the_list(self):
         for value in (["--restart-nodes"], ["--restart-nodes="]):
@@ -130,12 +206,20 @@ class SnapshotRepository(unittest.TestCase):
                 self.assertIn(NO_LIST, err)
 
     def test_refused_by_the_client_is_bad_options(self):
-        for args in ([a for a in CREATE if a != "--cluster-id=1"] + ["--cloud-provider=s3"],
-                     ["--delete-snapshot-repository", "--snapshot-repository=r1"]):
-            with self.subTest(args=args):
-                out, err, calls = self.s9s(args, code=6)
-                self.assertEqual(calls, [])
-                self.assertEqual(out, "")
+        self.assertRefusedBeforeLogin(
+            without(CREATE, "--cluster-id=") + ["--cloud-provider=s3"],
+            "The cluster ID or the cluster name must be specified.")
+        self.assertRefusedBeforeLogin(without(DELETE, "--cluster-id="),
+                                      "The cluster id must be specified. Use: --cluster-id")
+        self.assertRefusedBeforeLogin(without(DELETE, "--snapshot-repository="), NAME)
+
+    def test_deleted(self):
+        out, err, calls = self.s9s(DELETE, [dict(request_status="Ok")])
+        self.assertEqual((out, err), ("Deleted.\n", ""))
+        self.assertEqual(self.operations(calls), [LOGIN, "deleteSnapshotRepository"])
+        out, err, _ = self.s9s(DELETE, [dict(request_status="InvalidRequest",
+                                             error_string="Not found.")], code=2)
+        self.assertEqual((out, err), ("", "Not found.\n"))
 
 
 if __name__ == "__main__":
