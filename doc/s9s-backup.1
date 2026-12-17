@@ -593,7 +593,10 @@ The \fB\-\^\-cluster\-id\fP option identifies the cluster,
 is missing or empty, the type is not s3, or the credential id is not a whole
 decimal number above zero written without a leading zero, s9s refuses the
 command and sends nothing, not even the login. \fB\-\^\-cluster\-name\fP may
-replace \fB\-\^\-cluster\-id\fP. An empty \fB\-\^\-cluster\-id\fP is
+replace \fB\-\^\-cluster\-id\fP only with \fB\-\^\-restart\-nodes\fP: without
+it the controller finds the cluster by its id alone, so a cluster name given
+without \fB\-\^\-cluster\-id\fP is refused in the same way, even when a default
+cluster id is configured. An empty \fB\-\^\-cluster\-id\fP is
 refused only with \fB\-\^\-restart\-nodes\fP; without it the request is
 sent with cluster id 0, as in earlier releases, and the controller answers it.
 

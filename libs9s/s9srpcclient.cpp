@@ -10384,31 +10384,35 @@ S9sRpcClient::checkSnapshotRepositoryOptions()
     S9sOptions *options    = S9sOptions::instance();
     S9sString   provider   = options->cloudProvider();
     S9sString   credential = options->getString("credential_id");
+    S9sString   idArgument = options->getString("cluster_id_argument");
     S9sString   noName
             = "The snapshot repository name must be specified. "
               "Use: --snapshot-repository";
     S9sString error;
+    // Only the job resolves a name; the other requests send cluster_id alone.
+    bool nameOnly = options->hasClusterNameOption() && idArgument.empty();
 
     if (options->isDeleteSnapshotRepositoryRequested())
     {
-        if (!options->hasClusterIdOption())
+        if (!options->hasClusterIdOption() || nameOnly)
             error = "The cluster id must be specified. Use: --cluster-id";
         else if (!options->hasSnapshotRepositoryNameOption())
             error = noName;
     }
+    // The job form sends a --cluster-id only as the whole number written.
+    else if (
+            options->hasRestartNodesOption() && options->hasClusterIdArgument()
+            && (options->clusterId() < 1
+                || S9sVariant(options->clusterId()).toString() != idArgument))
+        error = "The --cluster-id is invalid; use a whole number above 0.";
     else if (
             options->hasRestartNodesOption()
                     ? options->clusterName().empty() && options->clusterId() < 1
                     : !options->hasClusterIdOption()
                             && !options->hasClusterNameOption())
         error = "The cluster ID or the cluster name must be specified.";
-    // The job form sends a --cluster-id only as the whole number written.
-    else if (
-            options->hasRestartNodesOption() && options->hasClusterIdArgument()
-            && (options->clusterId() < 1
-                || S9sVariant(options->clusterId()).toString()
-                        != options->getString("cluster_id_argument")))
-        error = "The cluster ID must be a positive whole number.";
+    else if (nameOnly && !options->hasRestartNodesOption())
+        error = "A cluster name needs --restart-nodes. Use: --cluster-id";
     else if (options->snapshotRepositoryName().empty())
         error = noName;
     else if (!options->hasSnapshotRepositoryTypeOption())
@@ -10416,11 +10420,13 @@ S9sRpcClient::checkSnapshotRepositoryOptions()
     else if (options->snapshotRepositoryType() != "s3")
         error = "Only the s3 snapshot repository type is supported. "
                 "Use: --snapshot-repo-type=s3";
-    else if (options->credentialId() < 1)
+    else if (!options->hasCredentialIdOption())
         error = "The cloud credentials ID of the cluster must be specified.";
     // The id sent, written back, must be the text given (010 is sent as 8).
-    else if (S9sVariant(options->credentialId()).toString() != credential)
-        error = "The cloud credentials ID must be a positive whole number.";
+    else if (
+            options->credentialId() < 1
+            || S9sVariant(options->credentialId()).toString() != credential)
+        error = "The --credential-id is invalid; use a whole number above 0.";
     else if (!options->hasS3bucketOption() || options->s3bucket().empty())
         error = "The s3 bucket name to use must be specified.";
     else if (!options->hasS3regionOption() || options->s3region().empty())

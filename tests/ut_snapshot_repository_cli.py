@@ -38,9 +38,11 @@ NAME = "The snapshot repository name must be specified. Use: --snapshot-reposito
 TYPE = "The snapshot repository type must be specified."
 ONLY_S3 = "Only the s3 snapshot repository type is supported. Use: --snapshot-repo-type=s3"
 CREDENTIAL = "The cloud credentials ID of the cluster must be specified."
-NOT_A_NUMBER = "The cloud credentials ID must be a positive whole number."
+NOT_A_NUMBER = "The --credential-id is invalid; use a whole number above 0."
 NO_CLUSTER = "The cluster ID or the cluster name must be specified."
-CLUSTER_NOT_A_NUMBER = "The cluster ID must be a positive whole number."
+CLUSTER_NOT_A_NUMBER = "The --cluster-id is invalid; use a whole number above 0."
+NAME_NEEDS_JOB = "A cluster name needs --restart-nodes. Use: --cluster-id"
+DELETE_NO_ID = "The cluster id must be specified. Use: --cluster-id"
 BUCKET = "The s3 bucket name to use must be specified."
 REGION = "The s3 region to use must be specified."
 # What follows the colon is the operating system's last error text, which an
@@ -77,6 +79,8 @@ class Rpc(BaseHTTPRequestHandler):
 
 
 class SnapshotRepository(unittest.TestCase):
+    maxDiff = None
+
     @classmethod
     def setUpClass(cls):
         work = tempfile.TemporaryDirectory()
@@ -98,6 +102,8 @@ class SnapshotRepository(unittest.TestCase):
                if not key.startswith(("S9S_", "CMON_")) and key != "COLUMNS"}
         env.update(HOME=self.home, LD_LIBRARY_PATH=library, S9S_IGNORE_CONFIG="1")
         env.update(environment)
+        # A None value removes the variable.
+        env = {key: value for key, value in env.items() if value is not None}
         argv = [BINARY, "backup", f"--controller=http://127.0.0.1:{self.server.server_port}",
                 "--cmon-user=admin", "--password=fixture", *args]
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=20, env=env)
@@ -108,12 +114,20 @@ class SnapshotRepository(unittest.TestCase):
     def operations(self, calls):
         return [call["operation"] for call in calls]
 
-    def assertRefusedBeforeLogin(self, args, message):
+    def configured(self, cluster_id):
+        """The environment that has s9s read an s9s.conf whose default_cluster_id
+        is the one given, and no system configuration."""
+        path = Path(self.home) / "default-cluster.conf"
+        path.write_text(f"[global]\ndefault_cluster_id = {cluster_id}\n")
+        return {"S9S_IGNORE_CONFIG": None, "S9S_USER_CONFIG": str(path),
+                "S9S_SYSTEM_CONFIG": str(Path(self.home) / "no-system.conf")}
+
+    def assertRefusedBeforeLogin(self, args, message, environment=()):
         """Refused by the client: exit 6, the reason once on stderr, nothing on
         stdout (no earlier reply printed as the result) and no request at all."""
         for extra in ([], ["--print-json"]):
-            with self.subTest(args=args, extra=extra):
-                out, err, calls = self.s9s(args + extra, code=6)
+            with self.subTest(args=args, extra=extra, environment=environment):
+                out, err, calls = self.s9s(args + extra, code=6, environment=environment)
                 self.assertEqual(calls, [])
                 self.assertEqual(out, "")
                 self.assertEqual(err, message + "\n")
@@ -129,7 +143,7 @@ class SnapshotRepository(unittest.TestCase):
                  (CREATE + ["--snapshot-repo-type=fs"], ONLY_S3),
                  (CREATE + ["--snapshot-repo-type="], ONLY_S3),
                  (without(CREATE, "--credential-id="), CREDENTIAL),
-                 (CREATE + ["--credential-id="], CREDENTIAL),
+                 (CREATE + ["--credential-id="], NOT_A_NUMBER),
                  (without(CREATE, "--s3-bucket="), BUCKET),
                  (CREATE + ["--s3-bucket="], BUCKET),
                  (without(CREATE, "--s3-region="), REGION),
@@ -142,15 +156,14 @@ class SnapshotRepository(unittest.TestCase):
         """The id is sent as the controller's integer: anything that is not a
         whole decimal number above zero, written without a leading zero (the
         option is read with C's base detection, so 010 would be sent as 8), is
-        refused, in both forms. A value that reads as no id above zero (zero,
-        negative, out of range, no digits) gets the missing-id message."""
-        cases = [(value, NOT_A_NUMBER) for value in ("12abc", "2junk", "1.5", " 2", "2 ", "+2",
-                                                     "010", "0x10")]
-        cases += [(value, CREDENTIAL) for value in ("0", "-2", "abc", "99999999999")]
-        for value, message in cases:
+        refused as invalid, in both forms; only a missing option gets the
+        missing-id message."""
+        for value in ("", "12abc", "2junk", "1.5", " 2", "2 ", "+2", "010", "0x10", "0", "-2",
+                      "abc", "99999999999"):
             for form in ([], ["--restart-nodes=os1"]):
                 self.assertRefusedBeforeLogin(
-                    CREATE + ["--cloud-provider=s3", f"--credential-id={value}"] + form, message)
+                    CREATE + ["--cloud-provider=s3", f"--credential-id={value}"] + form,
+                    NOT_A_NUMBER)
 
     def test_credential_id_sent_as_given(self):
         args = CREATE + ["--cloud-provider=s3", "--credential-id=12"]
@@ -161,21 +174,18 @@ class SnapshotRepository(unittest.TestCase):
         self.assertEqual(calls[1]["job"]["job_spec"]["job_data"]["credential_id"], 12)
 
     def test_job_form_needs_a_cluster(self):
-        """The job form is refused without a cluster id above zero or a
-        non-empty cluster name."""
+        """The job form is refused without a cluster id or a non-empty cluster
+        name (a --cluster-id given is refused as invalid, below)."""
         job = without(CREATE, "--cluster-id=") + ["--cloud-provider=s3", "--restart-nodes=os1"]
-        for cluster in (["--cluster-id="], ["--cluster-id=abc"], ["--cluster-id=0"],
-                        ["--cluster-id=-1"], ["--cluster-name="],
-                        ["--cluster-id=", "--cluster-name="]):
+        for cluster in ([], ["--cluster-name="]):
             self.assertRefusedBeforeLogin(job + cluster, NO_CLUSTER)
 
     def test_job_form_cluster_id_must_be_a_decimal_number(self):
         """The job form refuses a --cluster-id that is not a whole decimal
-        number above zero, even with a cluster name (without one, a value that
-        reads as no id above zero gets the missing-cluster message); the
+        number above zero, empty included, with or without a cluster name; the
         synchronous form keeps the earlier parsing (12abc is sent as 12)."""
         job = without(CREATE, "--cluster-id=") + ["--cloud-provider=s3", "--restart-nodes=os1"]
-        for value in ("12abc", "1.5", " 2", "+2", "010"):
+        for value in ("", "12abc", "1.5", " 2", "+2", "010", "abc", "0", "-1", "0x10"):
             self.assertRefusedBeforeLogin(job + [f"--cluster-id={value}"], CLUSTER_NOT_A_NUMBER)
         for value in ("", "abc", "0", "-1", "0x10", "12abc"):
             self.assertRefusedBeforeLogin(job + [f"--cluster-id={value}", "--cluster-name=es1"],
@@ -206,6 +216,44 @@ class SnapshotRepository(unittest.TestCase):
         _, _, calls = self.s9s(without(job, "--cluster-name="), answer,
                                environment={"CMON_CLUSTER_ID": "7"})
         self.assertEqual(calls[1]["cluster_id"], 7)
+
+    def test_synchronous_create_needs_the_cluster_id(self):
+        """The synchronous request names its cluster by cluster_id alone (the
+        controller does not read cluster_name there), so a --cluster-name
+        without a --cluster-id is refused before the login, also when
+        CMON_CLUSTER_ID or s9s.conf gives a default id, which would otherwise
+        pick the cluster. With --cluster-id the request is the one sent
+        without the name, plus the name (the creation time aside)."""
+        create = without(CREATE, "--cluster-id=") + ["--cloud-provider=s3", "--cluster-name=es1"]
+        for environment in ({}, {"CMON_CLUSTER_ID": "7"}, self.configured(7)):
+            self.assertRefusedBeforeLogin(create, NAME_NEEDS_JOB, environment)
+        self.assertRefusedBeforeLogin(create + ["--cluster-id="], NAME_NEEDS_JOB)
+        # The configured default is read: without a name the job form sends it.
+        _, _, calls = self.s9s(without(create, "--cluster-name=") + ["--restart-nodes=os1"],
+                               [dict(request_status="Ok", job=dict(job_id=42))],
+                               environment=self.configured(7))
+        self.assertEqual(calls[1]["cluster_id"], 7)
+        answer = [dict(request_status="Ok")]
+        _, _, plain = self.s9s(CREATE + ["--cloud-provider=s3"], answer)
+        _, _, named = self.s9s(CREATE + ["--cloud-provider=s3", "--cluster-name=es1"], answer,
+                               environment={"CMON_CLUSTER_ID": "7"})
+        self.assertEqual(self.operations(named), [LOGIN, "snapshotRepository"])
+        for call in (plain[1], named[1]):
+            del call["request_created"]
+        self.assertEqual(named[1], dict(plain[1], cluster_name="es1"))
+
+    def test_delete_needs_the_cluster_id(self):
+        """The delete request also names its cluster by cluster_id alone, so a
+        --cluster-name without a --cluster-id is refused, also when
+        CMON_CLUSTER_ID gives the id that would otherwise pick the cluster;
+        with --cluster-id it is sent as before."""
+        delete = without(DELETE, "--cluster-id=") + ["--cluster-name=es1"]
+        for environment in ({}, {"CMON_CLUSTER_ID": "7"}, self.configured(7)):
+            self.assertRefusedBeforeLogin(delete, DELETE_NO_ID, environment)
+        _, _, calls = self.s9s(DELETE + ["--cluster-name=es1"], [dict(request_status="Ok")],
+                               environment={"CMON_CLUSTER_ID": "7"})
+        self.assertEqual(self.operations(calls), [LOGIN, "deleteSnapshotRepository"])
+        self.assertEqual(calls[1]["cluster_id"], 1)
 
     def test_empty_cluster_id_sent_as_before_without_the_job(self):
         """The synchronous create and the delete keep the earlier release's
