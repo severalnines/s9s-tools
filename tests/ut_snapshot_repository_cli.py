@@ -38,7 +38,7 @@ NAME = "The snapshot repository name must be specified. Use: --snapshot-reposito
 TYPE = "The snapshot repository type must be specified."
 ONLY_S3 = "Only the s3 snapshot repository type is supported. Use: --snapshot-repo-type=s3"
 CREDENTIAL = "The cloud credentials ID of the cluster must be specified."
-NOT_A_NUMBER = "The cloud credentials ID must be a positive whole number. Use: --credential-id=ID"
+NOT_A_NUMBER = "The cloud credentials ID must be a positive whole number."
 NO_CLUSTER = "The cluster ID or the cluster name must be specified."
 BUCKET = "The s3 bucket name to use must be specified."
 REGION = "The s3 region to use must be specified."
@@ -137,13 +137,15 @@ class SnapshotRepository(unittest.TestCase):
         """The id is sent as the controller's integer: anything that is not a
         whole decimal number above zero, written without a leading zero (the
         option is read with C's base detection, so 010 would be sent as 8), is
-        refused, in both forms."""
-        for value in ("12abc", "2junk", "1.5", " 2", "2 ", "-2", "+2", "0", "010", "0x10",
-                      "99999999999"):
+        refused, in both forms. A value that reads as no id above zero (zero,
+        negative, out of range, no digits) gets the missing-id message."""
+        cases = [(value, NOT_A_NUMBER) for value in ("12abc", "2junk", "1.5", " 2", "2 ", "+2",
+                                                     "010", "0x10")]
+        cases += [(value, CREDENTIAL) for value in ("0", "-2", "abc", "99999999999")]
+        for value, message in cases:
             for form in ([], ["--restart-nodes=os1"]):
                 self.assertRefusedBeforeLogin(
-                    CREATE + ["--cloud-provider=s3", f"--credential-id={value}"] + form,
-                    NOT_A_NUMBER)
+                    CREATE + ["--cloud-provider=s3", f"--credential-id={value}"] + form, message)
 
     def test_credential_id_sent_as_given(self):
         args = CREATE + ["--cloud-provider=s3", "--credential-id=12"]
