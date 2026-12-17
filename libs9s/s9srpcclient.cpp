@@ -10354,6 +10354,10 @@ S9sRpcClient::createSnapshotRepository()
         job["job_spec"]      = jobSpec;
         request["operation"] = "createJobInstance";
         request["job"]       = job;
+        // The controller takes an id over a name, so a job named by
+        // --cluster-name alone carries no id from s9s.conf or the environment.
+        if (!options->clusterName().empty() && !options->hasClusterIdArgument())
+            request.erase("cluster_id");
 
         return executeRequest("/v2/jobs/", request);
     }
@@ -10377,8 +10381,8 @@ S9sRpcClient::createSnapshotRepository()
 bool
 S9sRpcClient::checkSnapshotRepositoryOptions()
 {
-    S9sOptions *options  = S9sOptions::instance();
-    S9sString   provider = options->cloudProvider();
+    S9sOptions *options    = S9sOptions::instance();
+    S9sString   provider   = options->cloudProvider();
     S9sString   credential = options->getString("credential_id");
     S9sString   noName
             = "The snapshot repository name must be specified. "
@@ -10398,6 +10402,13 @@ S9sRpcClient::checkSnapshotRepositoryOptions()
                     : !options->hasClusterIdOption()
                             && !options->hasClusterNameOption())
         error = "The cluster ID or the cluster name must be specified.";
+    // The job form sends a --cluster-id only as the whole number written.
+    else if (
+            options->hasRestartNodesOption() && options->hasClusterIdArgument()
+            && (options->clusterId() < 1
+                || S9sVariant(options->clusterId()).toString()
+                        != options->getString("cluster_id_argument")))
+        error = "The cluster ID must be a positive whole number.";
     else if (options->snapshotRepositoryName().empty())
         error = noName;
     else if (!options->hasSnapshotRepositoryTypeOption())

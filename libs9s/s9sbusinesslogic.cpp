@@ -1022,13 +1022,17 @@ S9sBusinessLogic::execute()
                 S9sRpcReply    reply = client.reply();
                 S9sVariantList list
                         = reply.valueByPath("messages").toVariantList();
-                bool text = !options->isJsonRequested();
+                S9sVariantList kept;
+                bool           text = !options->isJsonRequested();
 
                 // The controller's error once, as error_string, not again as
-                // its one message.
-                if (text && !reply.isOk() && list.size() == 1u
-                    && list[0].toString() == reply.errorString())
-                    reply.erase("messages");
+                // one of its messages.
+                for (uint idx = 0u; idx < list.size(); ++idx)
+                    if (list[idx].toString() != reply.errorString())
+                        kept << list[idx];
+
+                if (text && !reply.isOk() && reply.contains("messages"))
+                    reply["messages"] = kept;
 
                 if (success)
                     reply.printMessages("Created.");

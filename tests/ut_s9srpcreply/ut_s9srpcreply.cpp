@@ -434,6 +434,18 @@ UtS9sRpcReply::testRestartNodesHint()
             "If os1 is the only node of the cluster, also add "
             "--allow-downtime: the cluster is unavailable while it restarts.");
 
+    // Only the refusal that names the job gets the hint: not a reply naming
+    // another command or none, and never a success reply.
+    reply["required_job_command"] = "create_backup";
+    S9S_COMPARE(reply.restartNodesHint(), "");
+    reply.erase("required_job_command");
+    S9S_COMPARE(reply.restartNodesHint(), "");
+    reply["required_job_command"] = "create_snapshot_repository";
+    reply["request_status"]       = "Ok";
+    S9S_COMPARE(reply.restartNodesHint(), "");
+    reply["request_status"] = "InvalidRequest";
+    S9S_VERIFY(!reply.restartNodesHint().empty());
+
     reply["nodes_lacking_plugin"] = S9sVariantList();
     S9S_COMPARE(reply.restartNodesHint(), "");
 

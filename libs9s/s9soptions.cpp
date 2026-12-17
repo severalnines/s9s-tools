@@ -2699,6 +2699,13 @@ S9sOptions::hasClusterIdOption() const
     return m_options.contains("cluster_id");
 }
 
+// True if the backup command line gave --cluster-id, not the environment.
+bool
+S9sOptions::hasClusterIdArgument() const
+{
+    return m_options.contains("cluster_id_argument");
+}
+
 bool
 S9sOptions::hasRemoteClusterIdOption() const
 {
@@ -10951,6 +10958,7 @@ S9sOptions::readOptionsBackup(
             case 'i':
                 // -i, --cluster-id=ID
                 m_options["cluster_id"] = atoi(optarg);
+                m_options["cluster_id_argument"] = optarg;
                 break;
             
             case 'n':

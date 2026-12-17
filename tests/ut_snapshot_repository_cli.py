@@ -40,6 +40,7 @@ ONLY_S3 = "Only the s3 snapshot repository type is supported. Use: --snapshot-re
 CREDENTIAL = "The cloud credentials ID of the cluster must be specified."
 NOT_A_NUMBER = "The cloud credentials ID must be a positive whole number."
 NO_CLUSTER = "The cluster ID or the cluster name must be specified."
+CLUSTER_NOT_A_NUMBER = "The cluster ID must be a positive whole number."
 BUCKET = "The s3 bucket name to use must be specified."
 REGION = "The s3 region to use must be specified."
 # What follows the colon is the operating system's last error text, which an
@@ -86,13 +87,17 @@ class SnapshotRepository(unittest.TestCase):
         cls.addClassCleanup(server.server_close)
         cls.addClassCleanup(server.shutdown)
 
-    def s9s(self, args, answers=(), code=0):
+    def s9s(self, args, answers=(), code=0, environment=()):
         """Returns stdout, stderr and the body of every request, the login included."""
         self.server.calls, self.server.answers = [], list(answers)
         library = str(ROOT / "libs9s") + os.pathsep + os.environ.get("LD_LIBRARY_PATH", "")
-        # No configuration, debug or request-dump setting of the machine applies.
-        env = {key: value for key, value in os.environ.items() if not key.startswith("S9S_")}
+        # No configuration, debug or request-dump setting of the machine applies,
+        # nor what S9sOptions reads from the environment even with
+        # S9S_IGNORE_CONFIG (CMON_CONTROLLER, CMON_CLUSTER_ID, COLUMNS).
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(("S9S_", "CMON_")) and key != "COLUMNS"}
         env.update(HOME=self.home, LD_LIBRARY_PATH=library, S9S_IGNORE_CONFIG="1")
+        env.update(environment)
         argv = [BINARY, "backup", f"--controller=http://127.0.0.1:{self.server.server_port}",
                 "--cmon-user=admin", "--password=fixture", *args]
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=20, env=env)
@@ -163,9 +168,44 @@ class SnapshotRepository(unittest.TestCase):
                         ["--cluster-id=-1"], ["--cluster-name="],
                         ["--cluster-id=", "--cluster-name="]):
             self.assertRefusedBeforeLogin(job + cluster, NO_CLUSTER)
-        _, _, calls = self.s9s(job + ["--cluster-id=", "--cluster-name=es1"],
+
+    def test_job_form_cluster_id_must_be_a_decimal_number(self):
+        """The job form refuses a --cluster-id that is not a whole decimal
+        number above zero, even with a cluster name (without one, a value that
+        reads as no id above zero gets the missing-cluster message); the
+        synchronous form keeps the earlier parsing (12abc is sent as 12)."""
+        job = without(CREATE, "--cluster-id=") + ["--cloud-provider=s3", "--restart-nodes=os1"]
+        for value in ("12abc", "1.5", " 2", "+2", "010"):
+            self.assertRefusedBeforeLogin(job + [f"--cluster-id={value}"], CLUSTER_NOT_A_NUMBER)
+        for value in ("", "abc", "0", "-1", "0x10", "12abc"):
+            self.assertRefusedBeforeLogin(job + [f"--cluster-id={value}", "--cluster-name=es1"],
+                                          CLUSTER_NOT_A_NUMBER)
+        _, _, calls = self.s9s(job + ["--cluster-id=12"],
                                [dict(request_status="Ok", job=dict(job_id=42))])
+        self.assertEqual(calls[1]["cluster_id"], 12)
+        _, _, calls = self.s9s(without(CREATE, "--cluster-id=")
+                               + ["--cloud-provider=s3", "--cluster-id=12abc"],
+                               [dict(request_status="Ok")])
+        self.assertEqual(calls[1]["cluster_id"], 12)
+
+    def test_job_named_by_cluster_name_sends_only_the_name(self):
+        """The controller takes a cluster_id over a cluster_name, so a job
+        named by --cluster-name alone does not carry the id CMON_CLUSTER_ID
+        sets; an id given on the command line is still sent."""
+        job = without(CREATE, "--cluster-id=") + ["--cloud-provider=s3", "--restart-nodes=os1",
+                                                  "--cluster-name=es1"]
+        answer = [dict(request_status="Ok", job=dict(job_id=42))]
+        _, _, calls = self.s9s(job, answer, environment={"CMON_CLUSTER_ID": "7"})
         self.assertEqual(calls[1]["cluster_name"], "es1")
+        self.assertNotIn("cluster_id", calls[1])
+        self.assertNotIn("cluster_id", calls[1]["job"])
+        _, _, calls = self.s9s(job + ["--cluster-id=3"], answer,
+                               environment={"CMON_CLUSTER_ID": "7"})
+        self.assertEqual(calls[1]["cluster_id"], 3)
+        # Without a name the environment's id names the cluster, as before.
+        _, _, calls = self.s9s(without(job, "--cluster-name="), answer,
+                               environment={"CMON_CLUSTER_ID": "7"})
+        self.assertEqual(calls[1]["cluster_id"], 7)
 
     def test_empty_cluster_id_sent_as_before_without_the_job(self):
         """The synchronous create and the delete keep the earlier release's
@@ -195,6 +235,27 @@ class SnapshotRepository(unittest.TestCase):
         self.assertEqual(reply["nodes_lacking_plugin"], ["os1", "os2"])
         self.assertEqual(reply["messages"], [MESSAGE])
         self.assertEqual(err, "")
+
+    def test_refusal_with_more_messages_prints_the_error_once(self):
+        """The entry of messages that repeats error_string is not printed
+        again; the other messages are, and the JSON reply keeps them all."""
+        refusal = dict(REFUSAL, messages=["Checked os1, os2.", MESSAGE])
+        out, err, _ = self.s9s(CREATE + ["--cloud-provider=s3"], [refusal], code=2)
+        self.assertEqual(out, "Checked os1, os2.\n")
+        self.assertEqual(err.splitlines(), [MESSAGE, HINT])
+        out, _, _ = self.s9s(CREATE + ["--cloud-provider=s3", "--print-json"], [refusal], code=2)
+        self.assertEqual(json.loads(out)["messages"], ["Checked os1, os2.", MESSAGE])
+
+    def test_hint_only_for_the_refusal_naming_the_job(self):
+        """A reply listing nodes without naming the job, or a success reply,
+        gets no --restart-nodes hint."""
+        other = dict(REFUSAL, required_job_command="create_backup")
+        _, err, _ = self.s9s(CREATE + ["--cloud-provider=s3"], [other], code=2)
+        self.assertEqual(err.splitlines(), [MESSAGE])
+        done = dict(request_status="Ok", nodes_lacking_plugin=["os1"],
+                    required_job_command="create_snapshot_repository")
+        out, err, _ = self.s9s(CREATE + ["--cloud-provider=s3"], [done])
+        self.assertEqual((out, err), ("Created.\n", ""))
 
     def test_failure(self):
         out, err, _ = self.s9s(CREATE + ["--cloud-provider=s3"],

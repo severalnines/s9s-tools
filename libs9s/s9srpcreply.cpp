@@ -178,7 +178,7 @@ S9sRpcReply::errorString() const
     return S9sString();
 }
 
-// The option to add for the nodes the reply names as lacking repository-s3.
+// The option to add for the nodes a refusal names as lacking repository-s3.
 S9sString
 S9sRpcReply::restartNodesHint() const
 {
@@ -189,7 +189,9 @@ S9sRpcReply::restartNodesHint() const
     for (uint idx = 0u; idx < nodes.size(); ++idx)
         list += (idx == 0u ? "" : ",") + nodes[idx].toString();
 
-    if (list.empty())
+    if (list.empty() || isOk()
+        || valueByPath("required_job_command").toString()
+                != "create_snapshot_repository")
         return retval;
 
     retval.sprintf(

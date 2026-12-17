@@ -265,6 +265,7 @@ class S9sOptions
         
         int clusterId() const;
         bool hasClusterIdOption() const;
+        bool hasClusterIdArgument() const;
 
         int remoteClusterId() const;
         bool hasRemoteClusterIdOption() const;
