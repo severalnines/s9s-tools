@@ -475,7 +475,6 @@ enum S9sOptionType
     OptionCredentialName,
     OptionCreateSnaphotRepository,
     OptionRestartNodes,
-    OptionAllowDowntime,
     OptionListSnaphotRepository,
     OptionDeleteSnaphotRepository,
     OptionListPgBackRestRepositories,
