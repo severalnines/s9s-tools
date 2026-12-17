@@ -474,6 +474,7 @@ enum S9sOptionType
     OptionCredentialId,
     OptionCredentialName,
     OptionCreateSnaphotRepository,
+    OptionRestartNodes,
     OptionListSnaphotRepository,
     OptionDeleteSnaphotRepository,
     OptionListPgBackRestRepositories,
@@ -2698,6 +2699,13 @@ S9sOptions::hasClusterIdOption() const
     return m_options.contains("cluster_id");
 }
 
+// True if the backup command line gave --cluster-id, not the environment.
+bool
+S9sOptions::hasClusterIdArgument() const
+{
+    return m_options.contains("cluster_id_argument");
+}
+
 bool
 S9sOptions::hasRemoteClusterIdOption() const
 {
@@ -2839,6 +2847,24 @@ int
 S9sOptions::credentialId() const
 {
     return getInt("credential_id");
+}
+
+bool
+S9sOptions::hasRestartNodesOption() const
+{
+    return m_options.contains("restart_nodes");
+}
+
+S9sVariantList
+S9sOptions::restartNodes() const
+{
+    return m_options.valueByPath("restart_nodes").toVariantList();
+}
+
+bool
+S9sOptions::allowDowntime() const
+{
+    return getBool("allow_downtime");
 }
 
 bool
@@ -9000,6 +9026,9 @@ S9sOptions::printHelpBackup()
 "  --s3-region=STRING         The name of the region storing s3 bucket. (example: eu-west-3)\n"
 "  --cloud-only               Flag to indicate that backup will be directly streamed to cloud (no files generated)\n"
 "  --cloud-provider=STRING    Identifier of the cloud storage provider to be used\n"
+"  --restart-nodes=LIST       Create the snapshot repository in a job that installs\n"
+"                             repository-s3 on these nodes and restarts them.\n"
+"  --allow-downtime           With --restart-nodes: restart a one-node cluster.\n"
 "  --delete-after-upload      Delete backup from local storage after uploading to cloud.\n"
 "  --test-server=HOSTNAME     Verify the backup by restoring on this server.\n"
 "  --title=STRING             Title for the backup.\n"
@@ -10667,6 +10696,8 @@ S9sOptions::readOptionsBackup(
         { "cloud-only",       no_argument,       0, OptionOnlyCloud       },
         { "delete-after-upload", no_argument,    0, OptionDeleteAfterUpload},
         { "cloud-provider",   required_argument, 0, OptionCloudProvider   },
+        { "restart-nodes",    optional_argument, 0, OptionRestartNodes    },
+        { "allow-downtime",   no_argument,       0, OptionAllowDowntime   },
         { "test-server",      required_argument, 0, OptionTestServer      },
         { "title",            required_argument, 0, OptionTitle           },
         { "to-individual-files", no_argument,    0, OptionIndividualFiles },
@@ -10927,6 +10958,7 @@ S9sOptions::readOptionsBackup(
             case 'i':
                 // -i, --cluster-id=ID
                 m_options["cluster_id"] = atoi(optarg);
+                m_options["cluster_id_argument"] = optarg;
                 break;
             
             case 'n':
@@ -11218,7 +11250,16 @@ S9sOptions::readOptionsBackup(
                 m_options["cloud_provider"] = optarg;
                 break;
 
+            case OptionRestartNodes:
+                // --restart-nodes=host1,host2
+                m_options["restart_nodes"]
+                        = S9sString(optarg ? optarg : "").split(", ");
+                break;
 
+            case OptionAllowDowntime:
+                // --allow-downtime
+                m_options["allow_downtime"] = true;
+                break;
 
             case OptionSubDirectory:
                 // --subdirectory=PATTERN
@@ -13887,6 +13928,28 @@ S9sOptions::checkOptionsBackup()
             m_exitStatus = BadOptions;
             return false;
         }
+    }
+
+    S9sString restartError;
+
+    if (hasRestartNodesOption() && !isCreateSnapshotRepositoryRequested())
+        restartError
+                = "The --restart-nodes option needs "
+                  "--create-snapshot-repository.";
+    else if (hasRestartNodesOption() && restartNodes().empty())
+        restartError
+                = "The --restart-nodes option needs the nodes to "
+                  "restart, e.g. --restart-nodes=host1,host2. Run the command "
+                  "without it to see the nodes that lack the repository-s3 "
+                  "plugin.";
+    else if (allowDowntime() && !hasRestartNodesOption())
+        restartError = "The --allow-downtime option needs --restart-nodes.";
+
+    if (!restartError.empty())
+    {
+        m_errorMessage = restartError;
+        m_exitStatus   = BadOptions;
+        return false;
     }
 
     /*

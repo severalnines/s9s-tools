@@ -107,6 +107,7 @@ UtS9sOptions::runTest(const char *testName)
     PERFORM_TEST(testElasticRestoreOptions, retval);
     PERFORM_TEST(testElasticRestoreLists, retval);
     PERFORM_TEST(testElasticRestoreTimeoutMinutes, retval);
+    PERFORM_TEST(testSnapshotRepositoryRestartNodes, retval);
 
     return retval;
 }
@@ -3221,6 +3222,86 @@ UtS9sOptions::testElasticRestoreTimeoutMinutes()
         S9S_COMPARE(
                 restoreOptions.at("elastic_restore_timeout_minutes").toString(),
                 text);
+    }
+
+    S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * Testing the consent to install the repository-s3 plugin and restart nodes
+ * while creating a snapshot repository: --restart-nodes takes the list of the
+ * nodes, a comma, a space or both separating them, and --allow-downtime goes
+ * with it. A missing list is refused before anything is sent.
+ */
+bool
+UtS9sOptions::testSnapshotRepositoryRestartNodes()
+{
+    S9sOptions *options = S9sOptions::instance();
+
+    const auto readWith = [&options](std::vector<const char *> extra) -> bool
+    {
+        std::vector<const char *> argv
+                = { "/bin/s9s", "backup", "--cluster-id=1" };
+
+        argv.insert(argv.end(), extra.begin(), extra.end());
+        argv.push_back(nullptr);
+
+        int argc = argv.size() - 1;
+
+        S9sOptions::uninit();
+        options = S9sOptions::instance();
+        return options->readOptions(&argc, (char **)argv.data());
+    };
+
+    for (const char *value : { "--restart-nodes=os1,os2",
+                               "--restart-nodes=os1, os2",
+                               "--restart-nodes=os1 os2" })
+    {
+        S9sVariantList nodes;
+
+        S9S_VERIFY(readWith({ "--create-snapshot-repository", value }));
+        nodes = options->restartNodes();
+        S9S_COMPARE(nodes.size(), 2);
+        S9S_COMPARE(nodes[0].toString(), "os1");
+        S9S_COMPARE(nodes[1].toString(), "os2");
+        S9S_VERIFY(options->hasRestartNodesOption());
+        S9S_VERIFY(!options->allowDowntime());
+    }
+
+    S9S_VERIFY(readWith(
+            { "--create-snapshot-repository",
+              "--restart-nodes=os1",
+              "--allow-downtime" }));
+    S9S_VERIFY(options->allowDowntime());
+
+    S9S_VERIFY(readWith({ "--create-snapshot-repository" }));
+    S9S_VERIFY(!options->hasRestartNodesOption());
+
+    const char *noList
+            = "The --restart-nodes option needs the nodes to restart, e.g. "
+              "--restart-nodes=host1,host2. Run the command without it to see "
+              "the "
+              "nodes that lack the repository-s3 plugin.";
+    const struct
+    {
+            std::vector<const char *> extra;
+            const char               *error;
+    } refused[] = {
+        { { "--create-snapshot-repository", "--restart-nodes" }, noList },
+        { { "--create-snapshot-repository", "--restart-nodes=" }, noList },
+        { { "--create-snapshot-repository", "--restart-nodes=," }, noList },
+        { { "--list-snapshot-repository", "--restart-nodes=os1" },
+          "The --restart-nodes option needs --create-snapshot-repository." },
+        { { "--create-snapshot-repository", "--allow-downtime" },
+          "The --allow-downtime option needs --restart-nodes." },
+    };
+
+    for (const auto &item : refused)
+    {
+        S9S_VERIFY(!readWith(item.extra));
+        S9S_COMPARE(options->errorString(), item.error);
+        S9S_COMPARE(options->exitStatus(), S9sOptions::BadOptions);
     }
 
     S9sOptions::uninit();

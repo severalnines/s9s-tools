@@ -265,6 +265,7 @@ class S9sOptions
         
         int clusterId() const;
         bool hasClusterIdOption() const;
+        bool hasClusterIdArgument() const;
 
         int remoteClusterId() const;
         bool hasRemoteClusterIdOption() const;
@@ -290,6 +291,9 @@ class S9sOptions
         bool hasAlarmIdOption() const;
 
         bool hasCredentialIdOption() const;
+        bool           hasRestartNodesOption() const;
+        S9sVariantList restartNodes() const;
+        bool           allowDowntime() const;
         int credentialId() const;
         // pgBackRest multi-repository.
         bool addRepo() const;

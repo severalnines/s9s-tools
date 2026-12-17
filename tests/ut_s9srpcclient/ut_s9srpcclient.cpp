@@ -30,6 +30,7 @@
 #include <sys/stat.h>
 #include "s9sfile.h"
 #include <cstring>
+#include <vector>
 #include <unistd.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -335,6 +336,9 @@ UtS9sRpcClient::runTest(
     PERFORM_TEST(testRestoreBackupElasticForce, retval);
     PERFORM_TEST(testRestoreBackupElasticTimeout, retval);
     PERFORM_TEST(testRestoreBackupElasticControllerVersion, retval);
+    PERFORM_TEST(testCreateSnapshotRepository, retval);
+    PERFORM_TEST(testCreateSnapshotRepositoryRefused, retval);
+    PERFORM_TEST(testCreateSnapshotRepositoryJob, retval);
 
     return retval;
 }
@@ -6669,6 +6673,245 @@ UtS9sRpcClient::testRestoreBackupElasticControllerVersion()
                     .valueByPath(JOB_DATA "backupid").toInt(), 5);
         S9S_COMPARE(S9sOptions::instance()->exitStatus(),
                 S9sOptions::ExitOk);
+    }
+
+    S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * \returns The keys of \a map in their order, separated by commas.
+ */
+static S9sString
+joinKeys(const S9sVariantMap &map)
+{
+    S9sVector<S9sString> keys = map.keys();
+    S9sString            retval;
+
+    for (uint idx = 0u; idx < keys.size(); ++idx)
+        retval += (idx == 0u ? "" : ",") + keys[idx];
+
+    return retval;
+}
+
+/**
+ * The options every snapshot repository creation in these tests is given, the
+ * command line the functional tests run.
+ */
+static std::vector<const char *>
+snapshotRepositoryArgv(std::vector<const char *> extra)
+{
+    std::vector<const char *> argv = { "/bin/s9s",
+                                       "backup",
+                                       "--create-snapshot-repository",
+                                       "--cluster-id=1",
+                                       "--snapshot-repository=r1",
+                                       "--snapshot-repo-type=s3",
+                                       "--credential-id=2",
+                                       "--s3-bucket=b",
+                                       "--s3-region=eu-west-1" };
+
+    argv.insert(argv.end(), extra.begin(), extra.end());
+    argv.push_back(nullptr);
+    return argv;
+}
+
+/**
+ * Without --restart-nodes the repository is created by the synchronous
+ * snapshotRepository request, and the request stays the one older
+ * controllers take: every member and value is pinned here.
+ */
+bool
+UtS9sRpcClient::testCreateSnapshotRepository()
+{
+    std::vector<const char *> argv
+            = snapshotRepositoryArgv({ "--cloud-provider=s3" });
+    int argc = argv.size() - 1;
+
+    S9sOptions::uninit();
+    S9S_VERIFY(
+            S9sOptions::instance()->readOptions(&argc, (char **)argv.data()));
+
+    S9sRpcClientTester client;
+    S9S_VERIFY(client.createSnapshotRepository());
+    S9S_COMPARE(client.nRequests("snapshotRepository"), 1);
+    S9S_COMPARE(client.nRequests("createJobInstance"), 0);
+    S9S_COMPARE(client.uri(0), "/v2/backup/");
+
+    S9sVariantMap payload = client.request("snapshotRepository");
+    S9sVariantMap repo    = payload.at("repository").toVariantMap();
+    S9sVariantMap job     = repo.at("job").toVariantMap();
+    S9sVariantMap jobData = job.at("job_data").toVariantMap();
+    S9sVariantMap cloud
+            = jobData.at("upload_backup_data_to_cloud_storage").toVariantMap();
+
+    S9S_COMPARE(payload.at("cluster_id").toInt(), 1);
+    S9S_COMPARE(joinKeys(repo), "class_name,job");
+    S9S_COMPARE(repo.at("class_name").toString(), "CmonElasticsearchCluster");
+    S9S_COMPARE(joinKeys(job), "command,description,job_data");
+    S9S_COMPARE(job.at("command").toString(), "backup");
+    S9S_COMPARE(
+            job.at("description").toString(),
+            "Snapshot repository created by s9s-tools on elasticsearch "
+            "cluster");
+    S9sVariantMap osCredentials;
+    S9sVariantMap expected;
+
+    addOsCredentials(osCredentials);
+    expected = osCredentials;
+    for (const char *key : { "cloud_only",
+                             "compression",
+                             "credential_id",
+                             "description",
+                             "s3_region",
+                             "snapshot_repository",
+                             "snapshot_repository_type",
+                             "upload_backup_data_to_cloud_storage" })
+        expected[key] = true;
+
+    S9S_COMPARE(joinKeys(jobData), joinKeys(expected));
+    for (const S9sString &key : osCredentials.keys())
+        S9S_COMPARE(
+                jobData.at(key).toString(),
+                osCredentials.at(key).toString());
+    S9S_VERIFY(jobData.at("cloud_only").isBoolean());
+    S9S_VERIFY(!jobData.at("cloud_only").toBoolean());
+    S9S_VERIFY(jobData.at("compression").toBoolean());
+    S9S_VERIFY(jobData.at("credential_id").isInt());
+    S9S_COMPARE(jobData.at("credential_id").toInt(), 2);
+    S9S_COMPARE(
+            jobData.at("description").toString(),
+            "Backup created by s9s-tools.");
+    S9S_COMPARE(jobData.at("s3_region").toString(), "eu-west-1");
+    S9S_COMPARE(jobData.at("snapshot_repository").toString(), "r1");
+    S9S_COMPARE(jobData.at("snapshot_repository_type").toString(), "s3");
+    S9S_COMPARE(
+            joinKeys(cloud),
+            "auto_create_bucket,bucket,cloud_storage_credentials_id,"
+            "cloud_storage_provider,cloud_storage_service");
+    S9S_VERIFY(cloud.at("auto_create_bucket").toBoolean());
+    S9S_COMPARE(cloud.at("bucket").toString(), "b");
+    S9S_COMPARE(cloud.at("cloud_storage_credentials_id").toInt(), 2);
+    S9S_COMPARE(cloud.at("cloud_storage_provider").toString(), "s3");
+    S9S_COMPARE(cloud.at("cloud_storage_service").toString(), "s3");
+
+    S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * A missing or unsupported --cloud-provider, an empty repository name, a type
+ * other than s3, a credential id that is not a whole decimal number above
+ * zero, an empty bucket or region, and for the job form a cluster id that is
+ * empty or not above zero are refused before anything is sent, as bad
+ * options.
+ */
+bool
+UtS9sRpcClient::testCreateSnapshotRepositoryRefused()
+{
+    const std::vector<const char *> refused[] = {
+        { },
+        { "--cloud-provider=gcs" },
+        { "--cloud-provider=" },
+        { "--cloud-provider=gcs", "--restart-nodes=os1" },
+        { "--cloud-provider=s3", "--snapshot-repository=" },
+        { "--cloud-provider=s3", "--snapshot-repo-type=fs" },
+        { "--cloud-provider=s3", "--credential-id=" },
+        { "--cloud-provider=s3", "--s3-bucket=" },
+        { "--cloud-provider=s3", "--s3-region=" },
+        { "--cloud-provider=s3", "--s3-bucket=", "--restart-nodes=os1" },
+        { "--cloud-provider=s3", "--credential-id=12abc" },
+        { "--cloud-provider=s3", "--credential-id= 2" },
+        { "--cloud-provider=s3", "--credential-id=-2" },
+        { "--cloud-provider=s3", "--credential-id=010", "--restart-nodes=os1" },
+        { "--cloud-provider=s3", "--cluster-id=", "--restart-nodes=os1" }
+    };
+
+    for (const auto &extra : refused)
+    {
+        std::vector<const char *> argv = snapshotRepositoryArgv(extra);
+        int                       argc = argv.size() - 1;
+
+        S9sOptions::uninit();
+        S9S_VERIFY(
+                S9sOptions::instance()->readOptions(
+                        &argc,
+                        (char **)argv.data()));
+
+        S9sRpcClientTester client;
+        S9S_VERIFY(!client.createSnapshotRepository());
+        S9S_COMPARE(client.nRequests("snapshotRepository"), 0);
+        S9S_COMPARE(client.nRequests("createJobInstance"), 0);
+        S9S_COMPARE(
+                S9sOptions::instance()->exitStatus(),
+                S9sOptions::BadOptions);
+    }
+
+    S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * With --restart-nodes the repository is created by the job
+ * create_snapshot_repository: the confirmed nodes go in nodes_to_restart, and
+ * allow_downtime is sent only with --allow-downtime.
+ */
+bool
+UtS9sRpcClient::testCreateSnapshotRepositoryJob()
+{
+    const struct
+    {
+            std::vector<const char *> extra;
+            bool                      downtime;
+    } cases[] = { { { "--cloud-provider=aws", "--restart-nodes=os1,os2" },
+                    false },
+                  { { "--cloud-provider=s3",
+                      "--restart-nodes=os1, os2",
+                      "--allow-downtime" },
+                    true } };
+
+    for (const auto &item : cases)
+    {
+        std::vector<const char *> argv = snapshotRepositoryArgv(item.extra);
+        int                       argc = argv.size() - 1;
+
+        S9sOptions::uninit();
+        S9S_VERIFY(
+                S9sOptions::instance()->readOptions(
+                        &argc,
+                        (char **)argv.data()));
+
+        S9sRpcClientTester client;
+        S9S_VERIFY(client.createSnapshotRepository());
+        S9S_COMPARE(client.nRequests("snapshotRepository"), 0);
+        S9S_COMPARE(client.nRequests("createJobInstance"), 1);
+        S9S_COMPARE(client.uri(0), "/v2/jobs/");
+
+        S9sVariantMap  payload = client.request("createJobInstance");
+        S9sVariantMap  jobData = payload.valueByPath(JOB_DATA).toVariantMap();
+        S9sVariantList nodes   = jobData.at("nodes_to_restart").toVariantList();
+
+        S9S_COMPARE(payload.at("cluster_id").toInt(), 1);
+        S9S_COMPARE(
+                payload.valueByPath("/job/job_spec/command").toString(),
+                "create_snapshot_repository");
+        S9S_COMPARE(jobData.at("snapshot_repository").toString(), "r1");
+        S9S_COMPARE(jobData.at("snapshot_repository_type").toString(), "s3");
+        S9S_VERIFY(jobData.at("credential_id").isInt());
+        S9S_COMPARE(jobData.at("credential_id").toInt(), 2);
+        S9S_COMPARE(jobData.at("s3_bucket").toString(), "b");
+        S9S_COMPARE(jobData.at("s3_region").toString(), "eu-west-1");
+        S9S_VERIFY(jobData.at("nodes_to_restart").isVariantList());
+        S9S_COMPARE(nodes.size(), 2);
+        S9S_COMPARE(nodes[0].toString(), "os1");
+        S9S_COMPARE(nodes[1].toString(), "os2");
+        S9S_VERIFY(!jobData.contains("upload_backup_data_to_cloud_storage"));
+        S9S_COMPARE(jobData.contains("allow_downtime"), item.downtime);
+        if (item.downtime)
+        {
+            S9S_VERIFY(jobData.at("allow_downtime").isBoolean());
+            S9S_VERIFY(jobData.at("allow_downtime").toBoolean());
+        }
     }
 
     S9sOptions::uninit();

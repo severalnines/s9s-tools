@@ -149,6 +149,7 @@ UtS9sRpcReply::runTest(const char *testName)
     PERFORM_TEST(testConfigStorageMigrationSkipped, retval);
     PERFORM_TEST(testPoolModeReadinessStorage, retval);
     PERFORM_TEST(testConfigStorageListRaft, retval);
+    PERFORM_TEST(testRestartNodesHint, retval);
 
     return retval;
 }
@@ -397,6 +398,57 @@ UtS9sRpcReply::testPoolModeReadinessStorage()
     S9S_VERIFY(!output.contains("Pool configuration storage"));
 
     S9sOptions::uninit();
+    return true;
+}
+
+/**
+ * Testing the line printed after the controller refused to create a snapshot
+ * repository because nodes lack the repository-s3 plugin: it names the option
+ * that creates the repository in a job, with the refusal's nodes filled in.
+ */
+bool
+UtS9sRpcReply::testRestartNodesHint()
+{
+    S9sRpcReply    reply;
+    S9sVariantList nodes;
+
+    reply["request_status"] = "InvalidRequest";
+    reply["error_string"]   = "Nodes os1, os2 lack the plugin.";
+    S9S_COMPARE(reply.restartNodesHint(), "");
+
+    nodes << "os1" << "os2";
+    reply["nodes_lacking_plugin"] = nodes;
+    reply["required_job_command"] = "create_snapshot_repository";
+    S9S_COMPARE(
+            reply.restartNodesHint(),
+            "Run the command again with --restart-nodes=os1,os2 to install "
+            "the plugin on these nodes and restart them one at a time.");
+
+    nodes.clear();
+    nodes << "os1";
+    reply["nodes_lacking_plugin"] = nodes;
+    S9S_COMPARE(
+            reply.restartNodesHint(),
+            "Run the command again with --restart-nodes=os1 to install "
+            "the plugin on these nodes and restart them one at a time. "
+            "If os1 is the only node of the cluster, also add "
+            "--allow-downtime: the cluster is unavailable while it restarts.");
+
+    // Only the refusal that names the job gets the hint: not a reply naming
+    // another command or none, and never a success reply.
+    reply["required_job_command"] = "create_backup";
+    S9S_COMPARE(reply.restartNodesHint(), "");
+    reply.erase("required_job_command");
+    S9S_COMPARE(reply.restartNodesHint(), "");
+    reply["required_job_command"] = "create_snapshot_repository";
+    reply["request_status"]       = "Ok";
+    S9S_COMPARE(reply.restartNodesHint(), "");
+    reply["request_status"] = "InvalidRequest";
+    S9S_VERIFY(!reply.restartNodesHint().empty());
+
+    reply["nodes_lacking_plugin"] = S9sVariantList();
+    S9S_COMPARE(reply.restartNodesHint(), "");
+
     return true;
 }
 

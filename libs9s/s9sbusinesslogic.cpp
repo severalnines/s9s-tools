@@ -60,6 +60,13 @@ S9sBusinessLogic::execute()
     if (options->isControllerPortDefault())
         client.setFallbackPort(S9sOptions::DeprecatedControllerPort);
 
+    // Refused by the client: nothing is sent, not even the login.
+    if (options->isBackupOperation()
+        && (options->isCreateSnapshotRepositoryRequested()
+            || options->isDeleteSnapshotRepositoryRequested())
+        && !client.checkSnapshotRepositoryOptions())
+        return;
+
     /*
      * Authenticating... maybe.
      */
@@ -1008,9 +1015,36 @@ S9sBusinessLogic::execute()
         } else if (options->isCreateSnapshotRepositoryRequested())
         {
             success = client.createSnapshotRepository();
-            
-            client.printMessages(success ? "Created." : "Failed",success);
-            client.setExitStatus();
+            if (options->hasRestartNodesOption())
+                maybeJobRegistered(client, clusterId, success);
+            else
+            {
+                S9sRpcReply    reply = client.reply();
+                S9sVariantList list
+                        = reply.valueByPath("messages").toVariantList();
+                S9sVariantList kept;
+                bool           text = !options->isJsonRequested();
+
+                // The controller's error once, as error_string, not again as
+                // one of its messages.
+                for (uint idx = 0u; idx < list.size(); ++idx)
+                    if (list[idx].toString() != reply.errorString())
+                        kept << list[idx];
+
+                if (text && !reply.isOk() && reply.contains("messages"))
+                    reply["messages"] = kept;
+
+                if (success)
+                    reply.printMessages("Created.");
+                else
+                    client.printMessages("Failed", false);
+
+                if (!reply.restartNodesHint().empty() && text
+                    && !options->isBatchRequested())
+                    PRINT_ERROR("%s", STR(reply.restartNodesHint()));
+
+                client.setExitStatus();
+            }
         } else if (options->isListSnapshotRepositoryRequested())
         {
             printSnapshotRepositories(client);

@@ -65,6 +65,7 @@ class S9sRpcReply : public S9sVariantMap
         bool isRedirect() const;
 
         S9sString errorString() const;
+        S9sString restartNodesHint() const;
         int errorId() const;
         S9sString uuid() const;
 

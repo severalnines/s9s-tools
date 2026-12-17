@@ -583,13 +583,36 @@ s9s backup \\
 
 .TP
 .B \-\^\-create-snapshot-repository
-Creates a job to create a snapshot repository on elasticsearch cluster. When this main option is used the 
-\fB\-\^\-cluster\-id\fP option has to be used to identify the cluster, the 
-\fB\-\^\-snapshot\-repository\-type\fP defines the allowed type (example: "s3") 
-\fB\-\^\-snapshot\-repository\fP to specify the repository name,  
-\fB\-\^\-credential\-id\fP to specify the cloud credentials to use, 
-\fB\-\^\-s3\-bucket\fP is also necessary to provide s3 bucket to use for this repository.
-\fB\-\^\-s3\-region\fP is also necessary to provide s3 region to use for this repository.
+Creates an S3 snapshot repository on an Elasticsearch or OpenSearch cluster.
+The \fB\-\^\-cluster\-id\fP option identifies the cluster,
+\fB\-\^\-snapshot\-repo\-type\fP=s3 gives the type,
+\fB\-\^\-snapshot\-repository\fP the repository name,
+\fB\-\^\-credential\-id\fP the cloud credentials to use,
+\fB\-\^\-s3\-bucket\fP and \fB\-\^\-s3\-region\fP the bucket and its region, and
+\fB\-\^\-cloud\-provider\fP must be \fBaws\fP or \fBs3\fP. When one of these
+is missing or empty, the type is not s3, or the credential id is not a whole
+decimal number above zero written without a leading zero, s9s refuses the
+command and sends nothing, not even the login. \fB\-\^\-cluster\-name\fP may
+replace \fB\-\^\-cluster\-id\fP only with \fB\-\^\-restart\-nodes\fP: without
+it the controller finds the cluster by its id alone, so a cluster name given
+without \fB\-\^\-cluster\-id\fP is refused in the same way, even when a default
+cluster id is configured. An empty \fB\-\^\-cluster\-id\fP is
+refused only with \fB\-\^\-restart\-nodes\fP; without it the request is
+sent with cluster id 0, as in earlier releases, and the controller answers it.
+
+Without \fB\-\^\-restart\-nodes\fP the controller creates the repository at
+once, no job is created, and s9s prints the controller's answer. On OpenSearch
+the controller refuses when nodes of the cluster lack the repository-s3 plugin;
+its message names the nodes, and s9s prints the
+\fB\-\^\-restart\-nodes\fP option to add, with those nodes filled in.
+
+With \fB\-\^\-restart\-nodes\fP=\fIHOST1,HOST2\fP s9s creates a job that installs
+the plugin on the nodes lacking it, restarts them one at a time and then creates
+the repository. The list is the consent to restart those nodes: the job fails
+before changing anything when a node lacking the plugin is not in it. On a
+cluster of one node also add \fB\-\^\-allow\-downtime\fP: the cluster is
+unavailable while its node restarts. The job is followed with
+\fB\-\^\-wait\fP or \fB\-\^\-log\fP as any other job.
 
 .B EXAMPLE
 .nf
@@ -598,15 +621,27 @@ s9s backup \\
     --cluster-id=1 \\
     --snapshot-repo-type=s3 \\
     --snapshot-repository=mySnapshotRepository \\
+    --cloud-provider=s3 \\
+    --credential-id=1 \\
+    --s3-bucket=elastic-s3-test \\
+    --s3-region=eu-west-3
+
+s9s backup \\
+    --create-snapshot-repository \\
+    --cluster-id=1 \\
+    --snapshot-repo-type=s3 \\
+    --snapshot-repository=mySnapshotRepository \\
+    --cloud-provider=s3 \\
     --credential-id=1 \\
     --s3-bucket=elastic-s3-test \\
     --s3-region=eu-west-3 \\
-    --wait 
+    --restart-nodes=10.0.0.11,10.0.0.12 \\
+    --wait
 .fi
 
 .TP
 .B \-\^\-list-snapshot-repository
-Creates a job to list the snapshot repositories on an elasticsearch cluster. When this main option is used the 
+Lists the snapshot repositories on an elasticsearch cluster. When this main option is used the 
 \fB\-\^\-cluster\-id\fP option has to be used to identify the cluster.
 
 .B EXAMPLE
@@ -618,7 +653,7 @@ s9s backup \\
 
 .TP
 .B \-\^\-delete-snapshot-repository
-Creates a job to delete a snapshot repository on elasticsearch cluster. When this main option is used the 
+Deletes a snapshot repository on elasticsearch cluster, no job is created. When this main option is used the 
 \fB\-\^\-cluster\-id\fP option has to be used to identify the cluster, the 
 \fB\-\^\-snapshot\-repository\fP to specify the repository name of the repository to be deleted.  
 

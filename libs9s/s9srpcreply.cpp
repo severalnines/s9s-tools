@@ -178,6 +178,34 @@ S9sRpcReply::errorString() const
     return S9sString();
 }
 
+// The option to add for the nodes a refusal names as lacking repository-s3.
+S9sString
+S9sRpcReply::restartNodesHint() const
+{
+    S9sVariantList nodes = valueByPath("nodes_lacking_plugin").toVariantList();
+    S9sString      list;
+    S9sString      retval;
+
+    for (uint idx = 0u; idx < nodes.size(); ++idx)
+        list += (idx == 0u ? "" : ",") + nodes[idx].toString();
+
+    if (list.empty() || isOk()
+        || valueByPath("required_job_command").toString()
+                != "create_snapshot_repository")
+        return retval;
+
+    retval.sprintf(
+            "Run the command again with --restart-nodes=%s to install "
+            "the plugin on these nodes and restart them one at a time.",
+            STR(list));
+
+    if (nodes.size() == 1u)
+        retval += " If " + list + " is the only node of the cluster, also add "
+            "--allow-downtime: the cluster is unavailable while it restarts.";
+
+    return retval;
+}
+
 /**
  * \returns The error_id sent by the controller in the reply, or 0 if not set.
  */

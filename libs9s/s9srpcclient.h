@@ -208,6 +208,7 @@ class S9sRpcClient
         bool createBackup();
         bool createBackupSchedule();
         bool deleteBackupSchedule();
+        bool checkSnapshotRepositoryOptions();
         bool createSnapshotRepository();
         bool verifyBackup();
         bool restoreBackup();

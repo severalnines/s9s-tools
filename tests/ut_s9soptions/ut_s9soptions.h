@@ -87,4 +87,5 @@ class UtS9sOptions : public S9sUnitTest
         bool testElasticRestoreOptions();
         bool testElasticRestoreLists();
         bool testElasticRestoreTimeoutMinutes();
+        bool testSnapshotRepositoryRestartNodes();
 };
