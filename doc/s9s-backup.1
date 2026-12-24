@@ -413,9 +413,10 @@ characters and renames every item.
 A new name already taken by an open index, an alias or a data stream makes the
 restore fail before anything is restored. While the cluster has a closed index
 the restore is refused unless \fB\-\-force\fR is given, because a renamed index
-that lands on a closed index replaces it. With
+that lands on a closed index replaces it. On Elasticsearch, with
 \fB\-\-elastic\-restore\-cluster\-state\fR, the \fB\-\-force\fR that option
-needs also lets the rename replace a closed index.
+needs also lets the rename replace a closed index. OpenSearch forbids
+combining a rename with a cluster state restore.
 Needs ClusterControl controller 2.5.2 or later; with an older controller, or one
 whose version is not known, the command is refused and nothing is sent.
 

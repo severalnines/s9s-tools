@@ -93,9 +93,19 @@ function _s9s()
                 opts="enable check renew remove"
             elif _s9s_has_options $admin_actions --admin-cert; then
                 opts+="--vendor=opensearch "
-                if _s9s_has_options --admin-cert=enable --admin-cert=renew enable renew; then
+                local action="" pos
+                for (( pos=2; pos < COMP_CWORD; ++pos )); do
+                    case ${COMP_WORDS[pos]} in
+                        --admin-cert=*) action=${COMP_WORDS[pos]#*=} ;;
+                        --admin-cert)
+                            if [[ ${COMP_WORDS[pos+1]} == "=" ]]; then
+                                action=${COMP_WORDS[pos+2]}
+                            fi ;;
+                    esac
+                done
+                if [[ $action == enable || $action == renew ]]; then
                     opts+="--expire-days= --force --wait"
-                elif _s9s_has_options --admin-cert=remove remove; then
+                elif [[ $action == remove ]]; then
                     opts+="--force --wait"
                 fi
             elif _s9s_has_options --vendor=opensearch --vendor; then

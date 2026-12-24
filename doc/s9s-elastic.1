@@ -68,7 +68,7 @@ that need the change.
 .TP
 .B \-\-admin-cert=check
 Check whether every member accepts the certificate. The CLI infers acceptance
-from controller success and matching registered search member snapshots
+from controller success and matching fresh registered search member snapshots (hostname and host ID)
 before and after the check. This does not detect membership changes reversed
 between reads. On refusal, only explicitly reported exceptions are classified
 as refusing or unreachable. Other nodes remain unknown. On older controllers
@@ -87,7 +87,8 @@ For enable and renew, \fB\-\-expire-days=N\fR sets the validity from
 7 through 3650 days (default 3650). For changes, \fB\-\-force\fR consents
 to restarts. Use \fB\-\-wait\fR to wait for FINISHED and see refusal details.
 Without it, success means submission only. Inspect the job on the same
-controller with \fBs9s job \-\-log \-\-job-id=ID\fR. A failed wait
+controller with \fBs9s job \-\-log \-\-job-id=ID \-\-controller=https://HOST:PORT\fR. The CLI prints the job ID and endpoint to standard error before waiting.
+A failed wait
 does not cancel the job. Inspect it before retrying.
 .SH INVENTORY
 .TP

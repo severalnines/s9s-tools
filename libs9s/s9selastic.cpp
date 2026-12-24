@@ -1016,13 +1016,50 @@ namespace
         return S9sOptions::ExitOk;
     }
 
-    // Restrict the output to the controller's diagnostic, never the complete
-    // cluster, job specification or raw RPC response.
-    void diagnostic(Map &result, const Map &reply, const char *key)
+    // Controller diagnostics can embed remote URLs and credentials. Recognize
+    // common refusals but never forward free-form messages or job logs.
+    const char *restartGuidance(const S9sString &detail)
     {
-        const auto message = stringField(reply, key);
-        if (textValue(message))
-            result["message"] = message;
+        if (detail.contains(
+                    "Changing administrator access requires a restart of every "
+                    "node."))
+        {
+            if (detail.contains("No node was changed.")
+                && detail.contains("run the job with force"))
+                return "Changing administrator access requires a restart of "
+                       "every node. "
+                       "No node was changed. To allow this, run the job with "
+                       "force.";
+            return "Changing administrator access requires a restart of every "
+                   "node.";
+        }
+        if (detail.contains("restarts the nodes")
+            && detail.contains("No node was changed.")
+            && detail.contains("run the job with force"))
+            return "Enabling the administrator certificate requires a rolling "
+                   "restart. "
+                   "No node was changed. Run the job with --force to allow it.";
+        return nullptr;
+    }
+
+    const char *checkGuidance(const Map &reply)
+    {
+        auto detail = stringField(reply, "error_string").toLower();
+        if (detail.contains("no administrator certificate for this cluster"))
+            return "No administrator certificate for this cluster. Use "
+                   "--admin-cert=enable with --force.";
+        if (detail.contains("certificate expired")
+            || detail.contains("certificate store expired on"))
+            return "Certificate expired. Use --admin-cert=renew with --force.";
+        if (detail.contains("is not yet valid"))
+            return "The administrator certificate is not yet valid.";
+        if (detail.contains("private key is missing or mismatched"))
+            return "The administrator private key is missing or mismatched.";
+        if (detail.contains("not supported")
+            || detail.contains("unknown operation"))
+            return "This controller does not support the administrator "
+                   "certificate check.";
+        return "The controller refused the administrator certificate check.";
     }
 
     Code certificateReply(const Map &reply, Map &result)
@@ -1034,17 +1071,22 @@ namespace
             return S9sOptions::AccessDenied;
         if (status == "ObjectNotFound" || status == "ClusterNotFound")
             return S9sOptions::NotFound;
-        diagnostic(result, reply, "error_string");
+        result["message"]
+                = "The controller refused the request. Check support for "
+                  "administrator certificates.";
         return S9sOptions::Failed;
     }
 
-    Code
-    registeredCluster(S9sRpcClient &client, int id, Map &result, Names *members)
+    using Members = std::map<S9sString, int>;
+
+    Code registeredCluster(
+            S9sRpcClient &client, int id, Map &result, Members *members)
     {
         Map request;
         request["operation"]  = "getClusterInfo";
         request["cluster_id"] = id;
         request["with_hosts"] = members != nullptr;
+        request["refresh_now"] = true;
         if (!client.elasticRequest(request))
             return S9sOptions::ConnectionError;
         auto code = certificateReply(client.reply(), result);
@@ -1066,6 +1108,7 @@ namespace
         }
         if (!members)
             return S9sOptions::ExitOk;
+        std::set<int> ids;
         for (const auto &item : field(cluster, "hosts").toVariantList())
         {
             const auto &host = item.toVariantMap();
@@ -1075,7 +1118,12 @@ namespace
             if (type != "CmonElasticHost")
                 continue;
             auto name = stringField(host, "hostname");
-            if (!textValue(name) || !members->insert(name).second)
+            const auto &value  = field(host, "hostId");
+            int         hostId = value.isInt()
+                    ? value.toInt()
+                    : positiveId(stringField(host, "hostId"));
+            if (!textValue(name) || hostId <= 0 || !ids.insert(hostId).second
+                || !members->emplace(name, hostId).second)
                 return S9sOptions::IncompleteInventory;
         }
         return members->empty() ? S9sOptions::IncompleteInventory
@@ -1083,7 +1131,7 @@ namespace
     }
 
     Code checkCertificate(
-            S9sRpcClient &client, int id, Map &result, const Names &before)
+            S9sRpcClient &client, int id, Map &result, const Members &before)
     {
         Map request;
         request["operation"]  = "checkAdminCertificateAccepted";
@@ -1095,12 +1143,20 @@ namespace
         const auto status = stringField(reply, "request_status");
         if (status != "Ok" && status != "InvalidRequest")
             return certificateReply(reply, result);
-        Names after;
-        auto  code = registeredCluster(client, id, result, &after);
-        if (code != S9sOptions::ExitOk)
-            return code;
-        if (before != after)
-            return S9sOptions::IncompleteInventory;
+        if (status == "InvalidRequest")
+            result["message"] = checkGuidance(reply);
+        Members after;
+        Map     inventoryError;
+        auto    code = registeredCluster(client, id, inventoryError, &after);
+        if (code != S9sOptions::ExitOk || before != after)
+        {
+            result["inventory_error"]
+                    = before != after && code == S9sOptions::ExitOk
+                    ? "Cluster membership changed during the check."
+                    : "Could not confirm cluster membership after the check.";
+            return code == S9sOptions::ExitOk ? S9sOptions::IncompleteInventory
+                                              : code;
+        }
 
         // The RPC returns an aggregate OK, or lists exceptions. A TLS error
         // can clear the refusal list, so never infer success by subtraction.
@@ -1130,8 +1186,9 @@ namespace
                 || !stringField(reply, "error_string").empty()))
             return S9sOptions::IncompleteInventory;
         List nodes;
-        for (const auto &name : before)
+        for (const auto &member : before)
         {
+            const auto &name = member.first;
             Map node;
             node["hostname"] = name;
             auto it          = exceptions.find(name);
@@ -1141,7 +1198,7 @@ namespace
             nodes.push_back(node);
         }
         result["nodes"] = nodes;
-        return certificateReply(reply, result);
+        return ok ? S9sOptions::ExitOk : S9sOptions::Failed;
     }
 
     int certificateJobId(const Map &job, int id)
@@ -1173,11 +1230,9 @@ namespace
         for (const auto &item : field(reply, "messages").toVariantList())
         {
             const auto &entry   = item.toVariantMap();
-            auto        message = stringField(entry, "message_text");
+            auto message = restartGuidance(stringField(entry, "message_text"));
             if (field(entry, "job_id").isInt()
-                && field(entry, "job_id").toInt() == jobId
-                && message.contains("restart") && message.contains("force")
-                && textValue(message))
+                && field(entry, "job_id").toInt() == jobId && message)
             {
                 result["message"] = message;
                 return;
@@ -1222,7 +1277,12 @@ namespace
             result["status"] = status;
             if (status == "FINISHED")
                 return S9sOptions::ExitOk;
-            diagnostic(result, job, "status_text");
+            const auto guidance
+                    = restartGuidance(stringField(job, "status_text"));
+            result["message"] = guidance
+                    ? guidance
+                    : "Certificate job did not finish successfully. Inspect "
+                      "the job on this controller.";
             return S9sOptions::JobFailed;
         }
         return S9sOptions::UnverifiedWrite;
@@ -1232,7 +1292,7 @@ namespace
     adminCertificate(S9sRpcClient &client, int id, const Map &args, Map &result)
     {
         auto       action = stringField(args, "admin_cert");
-        Names      members;
+        Members    members;
         const bool check = action == "check";
         auto       code  = registeredCluster(
                 client,
@@ -1248,7 +1308,14 @@ namespace
         data["force"] = args.at("force");
         if (args.contains("expire_days"))
             data["expire_days"] = args.at("expire_days");
-        spec["command"]      = action + "_admin_certificate";
+        if (action == "enable")
+            spec["command"] = "enable_admin_certificate";
+        else if (action == "renew")
+            spec["command"] = "renew_admin_certificate";
+        else if (action == "remove")
+            spec["command"] = "remove_admin_certificate";
+        else
+            return S9sOptions::BadOptions;
         spec["job_data"]     = data;
         job["job_spec"]      = spec;
         job["title"]         = action + " OpenSearch administrator certificate";
@@ -1271,6 +1338,11 @@ namespace
         result["job_id"] = jobId;
         if (args.at("wait").toBoolean())
         {
+            fprintf(stderr,
+                    "Waiting for job %d on https://%s:%d\n",
+                    jobId,
+                    STR(client.hostName()),
+                    client.port());
             auto code = waitCertificateJob(client, id, jobId, result);
             if (code == S9sOptions::JobFailed && !args.at("force").toBoolean()
                 && stringField(result, "status") == "FAILED"
@@ -1280,8 +1352,11 @@ namespace
         }
         S9sString message;
         message.sprintf(
-                "Submitted. Check completion with s9s job --log --job-id=%d",
-                jobId);
+                "Submitted. Check completion with s9s job --log --job-id=%d "
+                "--controller=https://%s:%d",
+                jobId,
+                STR(client.hostName()),
+                client.port());
         result["status"]  = "SUBMITTED";
         result["message"] = message;
         return S9sOptions::ExitOk;

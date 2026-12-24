@@ -396,12 +396,12 @@ UtS9sRpcClient::testCreate()
 
     S9sRpcClient local("127.0.0.1", 1, "", false);
     local.m_priv->m_authenticated = true;
-    bool started = true;
+    bool          started         = true;
     S9sVariantMap request;
     S9S_VERIFY(!local.elasticRequest(request, &started));
     S9S_VERIFY(!started);
     request["operation"] = 8;
-    started = true;
+    started              = true;
     S9S_VERIFY(!local.elasticRequest(request, &started));
     S9S_VERIFY(!started);
     return true;

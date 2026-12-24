@@ -114,6 +114,13 @@ class AdminCertificate(unittest.TestCase):
                                      dict(failure, message_text="Job failed."), failure])
         result = self.invoke([VENDOR, REMOVE, "--wait"], [INFO, CREATE, failed, log], 1)
         self.assertEqual(result["message"], reason)
+        enable = ("The job writes plugins.security.authcz.admin_dn into opensearch.yml "
+                  "and restarts the nodes that do not accept the administrator certificate, "
+                  "one at a time. No node was changed. To allow it, run the job with force.")
+        log = dict(failed, messages=[dict(failure, message_text=enable + " private-token")])
+        result = self.invoke([VENDOR, ENABLE, "--wait"], [INFO, CREATE, failed, log], 1)
+        for fragment in ("No node was changed", "restart", "force"):
+            self.assertIn(fragment, result["message"])
         self.assertEqual(self.server.calls[-1][0], "/v2/jobs/")
         self.assertEqual(self.server.calls[-1][1]["operation"], "getJobLog")
 
@@ -201,7 +208,7 @@ class AdminCertificate(unittest.TestCase):
         self.assertIn("a: refusing", output)
         expired = dict(request_status="InvalidRequest", error_string="Certificate expired.")
         result = self.invoke([VENDOR, CHECK], [INFO, expired, INFO], 2)
-        self.assertEqual(result["message"], "Certificate expired.")
+        self.assertEqual(result["message"], "Certificate expired. Use --admin-cert=renew with --force.")
         self.assertNotIn("accepted", json.dumps(result))
 
     def test_never_infer_acceptance_from_incomplete_evidence(self):
@@ -224,6 +231,12 @@ class AdminCertificate(unittest.TestCase):
         expired = dict(request_status="InvalidRequest", error_string="Certificate expired.")
         result = self.invoke([VENDOR, CHECK], [INFO, expired, b""], 5)
         self.assertIn("expired", result["message"])
+        self.assertIn("inventory_error", result)
+        self.assertNotIn("nodes", result)
+        changed = dict(OK, cluster=dict(CLUSTER, hosts=MEMBERS[:2]))
+        result = self.invoke([VENDOR, CHECK], [INFO, expired, changed], 8)
+        self.assertIn("expired", result["message"])
+        self.assertIn("changed", result["inventory_error"])
         self.assertNotIn("nodes", result)
 
     def test_diagnostics_do_not_repeat_credentials(self):

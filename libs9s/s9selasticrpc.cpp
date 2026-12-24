@@ -432,7 +432,8 @@ S9sRpcClient::elasticRequest(const S9sVariantMap &request, bool *started)
 {
     if (started)
         *started = false;
-    if (!m_priv->m_authenticated)
+    if (!m_priv->m_authenticated || !request.contains("operation")
+        || !request.at("operation").isString())
         return false;
     const auto operation = request.at("operation").toString();
     if (operation == "checkAdminCertificateAccepted")
