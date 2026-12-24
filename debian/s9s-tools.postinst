@@ -12,6 +12,7 @@
 # No active entry, or one with trusted=yes: nothing to do.
 
 KEY=/usr/share/s9s-tools/severalnines-release.asc
+FINGERPRINT=6ECDBA7B8989015B300A1A0D0A68EDCEAEF699E8
 SHARED=/etc/apt/trusted.gpg.d/severalnines-release.asc
 
 warn() {
@@ -19,14 +20,22 @@ warn() {
     echo "s9s-tools: 'apt-get update' may later need the key from https://repo.severalnines.com/severalnines-repos.asc" >&2
 }
 
+# awk function: is this URI with this suite our repository? The name comes after
+# a slash, which also allows a proxy with the name in its path.
+OURS='
+    function ours(uri, suite) {
+        return uri "/" suite ~ /[\/@]repo\.severalnines\.com(:[0-9]+)?\/+s9s-tools(\/|$)/
+    }'
+
 # One line for each active entry of our repository: its signed-by value, or "-".
 one_line_entries() {
-    awk '
+    awk "$OURS"'
         { sub(/#.*/, "") }
         !/^[ \t]*deb(-src)?[ \t]/ { next }
-        !/repo\.severalnines\.com(:[0-9]+)?\/+s9s-tools([\/ \t]|$)/ { next }
         {
             options = match($0, /\[[^]]*\]/) ? substr($0, RSTART + 1, RLENGTH - 2) : ""
+            sub(/\[[^]]*\]/, " ")
+            if (!ours($2, $3)) next
             gsub(/"/, "", options)
             if (tolower(options) ~ /(^|[ \t])trusted=(yes|true|with|on|enable|1)([ \t]|$)/) next
             value = "-"
@@ -39,9 +48,17 @@ one_line_entries() {
 }
 
 deb822_entries() {
-    awk '
+    awk "$OURS"'
+        function found(uris, suites, uri, suite, i, j, u, s) {
+            u = split(uris, uri, /[ \t]+/)
+            s = split(suites, suite, /[ \t]+/)
+            for (i = 1; i <= u; i++)
+                for (j = 1; j <= s; j++)
+                    if (ours(uri[i], suite[j])) return 1
+            return 0
+        }
         function finish() {
-            if (field["uris"] ~ /repo\.severalnines\.com(:[0-9]+)?\/+s9s-tools([\/ \t]|$)/ &&
+            if (found(field["uris"], field["suites"]) &&
                 tolower(field["enabled"]) !~ /^[ \t]*(no|false|without|off|disable|0)[ \t]*$/ &&
                 tolower(field["trusted"]) !~ /^[ \t]*(yes|true|with|on|enable|1)[ \t]*$/) {
                 gsub(/[ \t]+/, " ", field["signed-by"])
@@ -123,15 +140,22 @@ add_key() {
         fi
         # The value can hold several keyrings, a fingerprint or a whole key.
         ring=
+        other=
+        ours=
         set -f
         for word in $(echo "$value" | tr ',' ' '); do
-            case $word in /*) ring=$word; break ;; esac
+            case $word in
+                /*) [ -n "$ring" ] || ring=$word ;;
+                *) case $(echo "${word%!}" | tr a-f A-F) in "$FINGERPRINT") ours=1 ;; *) other=1 ;; esac ;;
+            esac
         done
         case $value in *-----BEGIN*) ring= ;; esac
         if [ -z "$ring" ]; then
             warn "a repository entry has a signed-by without a keyring file, which was left as it is"
         elif ! add_to_keyring "$ring"; then
             warn "could not add the Severalnines release key to $ring"
+        elif [ -n "$other" ] && [ -z "$ours" ]; then
+            warn "a repository entry accepts only the fingerprints in its signed-by, which needs $FINGERPRINT too"
         fi
     done
 }

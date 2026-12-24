@@ -50,5 +50,12 @@ new; echo "deb https://repo.severalnines.com/s9s-tools jammy/" >$L; run; ok "fol
 new; printf 'Types: deb\nURIs: https://repo.severalnines.com/s9s-tools\nSuites: jammy/\nSigned-By: %s\n' $R >/etc/apt/sources.list.d/a.sources; run; ok "deb822 with the folder as the suite: added" both $R
 new; echo "deb https://repo.severalnines.com/s9s-tools-testing jammy/" >$L; run; ok "testing folder as the suite: nothing" [ ! -e $SH ]
 new; echo "deb $U ./" >$L; run; echo "deb http://repo.severalnines.com/deb ubuntu main" >$L; sh /d/s9s-tools.postrm purge; ok "purge keeps it for our main repository" [ -e $SH ]
+new; mkdir -p "/etc/apt/keyrings/repo.severalnines.com/s9s-tools"; X=/etc/apt/keyrings/repo.severalnines.com/s9s-tools/x.asc; cp $R $X; echo "deb [signed-by=$X] https://other.example/x/ ./" >$L; run; ok "our address only in the options: nothing" cmp -s /k/obs-release.key $X
+new; echo "deb https://notrepo.severalnines.com/s9s-tools/x/ ./" >$L; printf 'Types: deb\nURIs: https://notrepo.severalnines.com/s9s-tools/x/\nSuites: ./\n' >/etc/apt/sources.list.d/a.sources; run; ok "another host that ends in our name: nothing" [ ! -e $SH ]
+new; echo "deb https://repo.severalnines.com s9s-tools/jammy/" >$L; run; ok "whole path given as the suite: added" [ -e $SH ]; sh /d/s9s-tools.postrm purge; ok "  purge keeps it" [ -e $SH ]
+new; printf 'Types: deb\nURIs: https://other.example/ https://repo.severalnines.com\nSuites: x/ s9s-tools/jammy/\n' >/etc/apt/sources.list.d/a.sources; run; ok "deb822 with several addresses and suites: added" [ -e $SH ]
+new; echo "deb $U ./" >/etc/apt/shared; ln -s /etc/apt/shared $L; run; ok "entry in a linked file: added" [ -e $SH ]; sh /d/s9s-tools.postrm purge; ok "  purge keeps it" [ -e $SH ]
+new; echo "deb [signed-by=$R,B51E1AF6D2E7C8A46C1B1931FAA7532F3C6934EF] $U ./" >$L; run; ok "keyring with another fingerprint: added" both $R; ok "  warning" grep -q "accepts only the fingerprints" /tmp/o
+new; echo "deb [signed-by=$R,B51E1AF6D2E7C8A46C1B1931FAA7532F3C6934EF,6ecdba7b8989015b300a1a0d0a68edceaef699e8!] $U ./" >$L; run; ok "keyring with our fingerprint too: added" both $R; ok "  no warning" sh -c '! grep -q "accepts only" /tmp/o'
 echo "$PRETTY_NAME RESULT fail=$F"
 exit $F
