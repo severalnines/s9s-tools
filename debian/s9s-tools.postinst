@@ -24,10 +24,11 @@ one_line_entries() {
     awk '
         { sub(/#.*/, "") }
         !/^[ \t]*deb(-src)?[ \t]/ { next }
-        !/repo\.severalnines\.com(:[0-9]+)?\/+s9s-tools\// { next }
+        !/repo\.severalnines\.com(:[0-9]+)?\/+s9s-tools([\/ \t]|$)/ { next }
         {
             options = match($0, /\[[^]]*\]/) ? substr($0, RSTART + 1, RLENGTH - 2) : ""
-            if (tolower(options) ~ /(^|[ \t])trusted=yes/) next
+            gsub(/"/, "", options)
+            if (tolower(options) ~ /(^|[ \t])trusted=(yes|true|with|on|enable|1)([ \t]|$)/) next
             value = "-"
             if (match(tolower(options), /signed-by[^=]*=[^ \t]*/)) {
                 value = substr(options, RSTART, RLENGTH)
@@ -40,9 +41,9 @@ one_line_entries() {
 deb822_entries() {
     awk '
         function finish() {
-            if (field["uris"] ~ /repo\.severalnines\.com(:[0-9]+)?\/+s9s-tools\// &&
+            if (field["uris"] ~ /repo\.severalnines\.com(:[0-9]+)?\/+s9s-tools([\/ \t]|$)/ &&
                 tolower(field["enabled"]) !~ /^[ \t]*(no|false|without|off|disable|0)[ \t]*$/ &&
-                tolower(field["trusted"]) !~ /^[ \t]*yes/) {
+                tolower(field["trusted"]) !~ /^[ \t]*(yes|true|with|on|enable|1)[ \t]*$/) {
                 gsub(/[ \t]+/, " ", field["signed-by"])
                 print (field["signed-by"] ~ /[^ ]/ ? field["signed-by"] : "-")
             }
