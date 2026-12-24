@@ -2,7 +2,9 @@
 """Offline administrator certificate actions on the pinned elastic transport."""
 import json
 import os
+import select
 import subprocess
+import threading
 import unittest
 
 import ut_elastic_cli
@@ -149,13 +151,54 @@ class AdminCertificate(unittest.TestCase):
         result = self.invoke(args, [INFO, CREATE])
         self.assertEqual(result["status"], "SUBMITTED")
         self.assertIn("17", result["message"])
-        self.assertIn(f"--controller=https://127.0.0.1:{self.server.server_port}", result["message"])
+        self.assertIn(f"https://127.0.0.1:{self.server.server_port}", result["message"])
+        self.assertNotIn("s9s job", result["message"])
+        self.assertIn("credentials scoped to", result["message"])
+        self.assertIn("verify", result["message"].lower())
+        self.assertNotIn("s9s job", (BINARY.parents[1] / "doc" / "s9s-elastic.1").read_text())
         for lost in (b"", OK, dict(OK, job=dict(job_id=0, cluster_id=8)),
                      b"HTTP/1.0 302 Found\r\nLocation: /v2/jobs/\r\nContent-Length: 0\r\n\r\n"):
             self.invoke(args, [INFO, lost], 7)
             self.assertEqual(len(self.server.calls), 4)
         self.invoke(args, [INFO], 5, change_pin=True)
         self.assertEqual(len(self.server.calls), 3)
+
+    def test_receipt_before_first_poll_returns(self):
+        reached, release = threading.Event(), threading.Event()
+
+        class HeldPoll(list):
+            def pop(self, index):
+                response = super().pop(index)
+                if response is FINISH:
+                    reached.set()
+                    release.wait(10)
+                return response
+
+        self.server.calls, self.server.answers = [], HeldPoll([INFO, CREATE, FINISH])
+        self.server.challenge = os.urandom(20).hex()
+        self.server.change_pin, self.server.reject_login = False, False
+        with subprocess.Popen([BINARY, "elastic", *self.common, VENDOR, ENABLE, "--wait",
+                               "--force", "--json"], cwd=BINARY.parents[1], env=dict(os.environ, HOME=str(self.home)),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            try:
+                self.assertTrue(reached.wait(5))
+                self.assertIsNone(proc.poll())
+                self.assertTrue(select.select([proc.stderr], [], [], 2)[0])
+                notice = proc.stderr.readline()
+                self.assertIn("17", notice)
+                self.assertIn(f"https://127.0.0.1:{self.server.server_port}", notice)
+            finally:
+                release.set()
+                output, _ = proc.communicate(timeout=5)
+            self.assertEqual(json.loads(output)["status"], "FINISHED")
+
+    def test_no_renewal_advice_for_node_tls_errors(self):
+        for reason in ("TLS handshake failed: server certificate expired", "Certificate expired.",
+                       "The server certificate is not yet valid"):
+            rejected = dict(request_status="InvalidRequest", error_string=reason)
+            result = self.invoke([VENDOR, CHECK], [INFO, rejected, INFO], 2)
+            self.assertNotIn("--admin-cert=renew", result["message"])
+            self.assertNotIn("administrator certificate is not yet valid", result["message"])
 
     def test_wait_fails_closed(self):
         for response in (DENIED, b"", dict(OK, job=dict(FINISH["job"], job_id=19)),
@@ -206,7 +249,7 @@ class AdminCertificate(unittest.TestCase):
         output = self.invoke([VENDOR, CHECK], [INFO, disabled, INFO], 2, human=True)
         self.assertEqual(output.count(reason), 1)
         self.assertIn("a: refusing", output)
-        expired = dict(request_status="InvalidRequest", error_string="Certificate expired.")
+        expired = dict(request_status="InvalidRequest", error_string="The administrator certificate in cmon's certificate store expired on 2026-01-01.")
         result = self.invoke([VENDOR, CHECK], [INFO, expired, INFO], 2)
         self.assertEqual(result["message"], "Certificate expired. Use --admin-cert=renew with --force.")
         self.assertNotIn("accepted", json.dumps(result))
@@ -228,7 +271,7 @@ class AdminCertificate(unittest.TestCase):
         self.assertNotIn("nodes", result)
 
     def test_preserve_check_error_when_inventory_lost(self):
-        expired = dict(request_status="InvalidRequest", error_string="Certificate expired.")
+        expired = dict(request_status="InvalidRequest", error_string="The administrator certificate in cmon's certificate store expired on 2026-01-01.")
         result = self.invoke([VENDOR, CHECK], [INFO, expired, b""], 5)
         self.assertIn("expired", result["message"])
         self.assertIn("inventory_error", result)
