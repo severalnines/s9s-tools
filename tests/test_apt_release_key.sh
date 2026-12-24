@@ -6,8 +6,10 @@ if [ "$1" != --inside ]; then
     cd "$(dirname "$0")/.." || exit 1
     [ $# -gt 0 ] || set -- debian:11 debian:12 ubuntu:20.04 ubuntu:22.04 ubuntu:24.04
     status=0
+    # The extra privilege is for the case with a read-only file system.
     for image in "$@"; do
-        docker run --rm --network none -v "$PWD/debian:/d:ro" -v "$PWD/tests/data:/k:ro" \
+        docker run --rm --network none --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+            -v "$PWD/debian:/d:ro" -v "$PWD/tests/data:/k:ro" \
             -v "$PWD/tests/test_apt_release_key.sh:/t.sh:ro" "$image" bash /t.sh --inside || status=1
     done
     exit $status
