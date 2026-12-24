@@ -77,7 +77,10 @@ main(int argc, char **argv)
         signal(SIGPIPE, SIG_IGN);
         if (!options->readOptions(&argc, argv))
             fprintf(stderr,
-                    "Invalid elastic options. See s9s elastic --help.\n");
+                    "Invalid elastic options. See s9s elastic --help.\n"
+                    "Administrator certificate syntax: s9s elastic "
+                    "--vendor=opensearch "
+                    "--admin-cert=enable|check|renew|remove\n");
         else
             businessLogic.executeElastic();
         exitStatus = options->exitStatus();

@@ -444,10 +444,11 @@ s9s backup \\
 
 .TP
 .B \-\^\-elastic\-restore\-cluster\-state
-Restore the cluster state of the snapshot too. Elasticsearch only.
-The option replaces the persistent settings, index templates, ingest pipelines
-and ILM policies of the target cluster, so it needs \fB\-\-force\fR; without it
-the command is refused before any job is created. With
+Restore the cluster state on Elasticsearch or OpenSearch. This replaces
+persistent settings, index templates and ingest pipelines, plus ILM policies
+on Elasticsearch. Without \fB\-\-force\fR the command is refused before
+creating a job. OpenSearch forbids renaming indices with cluster state.
+On Elasticsearch, with
 \fB\-\-elastic\-restore\-rename\-pattern\fR that \fB\-\-force\fR also lets a
 renamed index replace a closed index.
 Needs ClusterControl controller 2.5.2 or later; with an older controller, or one
@@ -456,15 +457,19 @@ whose version is not known, the command is refused and nothing is sent.
 .TP
 .BI \-\^\-elastic\-restore\-feature\-states= LIST
 The feature states to restore with the cluster state, a comma separated list
-of names. Elasticsearch only; needs \fB\-\-elastic\-restore\-cluster\-state\fR.
+of names. Requires \fB\-\-elastic\-restore\-cluster\-state\fR. On OpenSearch
+choose ism, alerting, dashboards or security. Restoring security replaces
+the target's internal users, roles and role mappings. Verify access to a
+recovery account before restoring security.
 Needs ClusterControl controller 2.5.2 or later; with an older controller, or one
 whose version is not known, the command is refused and nothing is sent.
 
 .TP
 .B \-\^\-elastic\-restore\-full\-cluster
 Delete every index and data stream of the cluster, then restore the whole
-snapshot. Stop the clients of the cluster first. Elasticsearch only; can
-not be used with \fB\-\-elastic\-restore\-indices\fR, the rename options or
+snapshot. Stop clients first. On OpenSearch this includes cluster state,
+ISM, alerting and dashboards but preserves target security settings.
+For both engines the CLI forbids combining this option with \fB\-\-elastic\-restore\-indices\fR, the rename options or
 \fB\-\-elastic\-restore\-feature\-states\fR.
 The option deletes every index and data stream of the target cluster, so it
 needs \fB\-\-force\fR; without it the command is refused before any job is
@@ -1197,6 +1202,24 @@ Use the pigz program to compress archive.
 .\"
 .\"
 .\"
+.SH OPENSEARCH RESTORES
+Restoring cluster state, plugin configuration or a full cluster requires
+the ClusterControl administrator certificate. Check cluster write access,
+supply the trusted controller certificate fingerprint and allow rolling
+restarts when enabling it.
+.PP
+.nf
+s9s elastic --vendor=opensearch --admin-cert=enable \\
+    --cluster-id=8 --force --wait --expire-days=365 \\
+    --controller=https://db.example.org:9500 \\
+    --controller-cert-sha256="$pin" \\
+    --user=admin --key-file="$HOME/.s9s/admin.key"
+.fi
+.PP
+Use \fB\-\-admin-cert=check\fR without job options to verify acceptance.
+Renew and remove restart all nodes and need \fB\-\-force\fR. Enable and
+renew accept \fB\-\-expire-days=N\fR (7 to 3650, default 3650).
+See \fBs9s-elastic\fR(1) for check, renew and remove.
 .SH ENVIRONMENT
 The s9s application will read and consider a number of environment variables.
 Please check s9s(1) for more information.
