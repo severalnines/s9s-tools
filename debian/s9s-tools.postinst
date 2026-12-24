@@ -1,0 +1,144 @@
+#!/bin/sh
+# Adds the Severalnines release key to the keys that APT accepts for
+# repo.severalnines.com/s9s-tools, so that the repository can change to that
+# key. The present key stays. A problem here gives a warning and never fails
+# the installation, and neither gnupg nor the network is needed.
+#
+# An entry with signed-by: the key goes into that keyring, and is trusted for
+# the entries that use the same keyring, no others.
+# An entry without signed-by: APT has no place that is limited to one
+# repository, so the key goes into trusted.gpg.d, where it is trusted for every
+# entry without signed-by.
+# No active entry, or one with trusted=yes: nothing to do.
+
+KEY=/usr/share/s9s-tools/severalnines-release.asc
+SHARED=/etc/apt/trusted.gpg.d/severalnines-release.asc
+
+warn() {
+    echo "s9s-tools: $*" >&2
+    echo "s9s-tools: 'apt-get update' may later need the key from https://repo.severalnines.com/severalnines-repos.asc" >&2
+}
+
+# One line for each active entry of our repository: its signed-by value, or "-".
+one_line_entries() {
+    awk '
+        { sub(/#.*/, "") }
+        !/^[ \t]*deb(-src)?[ \t]/ { next }
+        !/repo\.severalnines\.com(:[0-9]+)?\/+s9s-tools\// { next }
+        {
+            options = match($0, /\[[^]]*\]/) ? substr($0, RSTART + 1, RLENGTH - 2) : ""
+            if (tolower(options) ~ /(^|[ \t])trusted=yes/) next
+            value = "-"
+            if (match(tolower(options), /signed-by[^=]*=[^ \t]*/)) {
+                value = substr(options, RSTART, RLENGTH)
+                sub(/^[^=]*=/, "", value)
+            }
+            print value
+        }' "$1"
+}
+
+deb822_entries() {
+    awk '
+        function finish() {
+            if (field["uris"] ~ /repo\.severalnines\.com(:[0-9]+)?\/+s9s-tools\// &&
+                tolower(field["enabled"]) !~ /^[ \t]*(no|false|without|off|disable|0)[ \t]*$/ &&
+                tolower(field["trusted"]) !~ /^[ \t]*yes/) {
+                gsub(/[ \t]+/, " ", field["signed-by"])
+                print (field["signed-by"] ~ /[^ ]/ ? field["signed-by"] : "-")
+            }
+            split("", field)
+        }
+        /^#/ { next }
+        /^[ \t]*$/ { finish(); next }
+        /^[ \t]/ { field[name] = field[name] " " $0; next }
+        { name = tolower(substr($0, 1, index($0, ":") - 1)); field[name] = substr($0, index($0, ":") + 1) }
+        END { finish() }' "$1"
+}
+
+entries() {
+    for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+        [ -f "$file" ] && one_line_entries "$file"
+    done
+    for file in /etc/apt/sources.list.d/*.sources; do
+        [ -f "$file" ] && deb822_entries "$file"
+    done
+}
+
+binary_key() {
+    awk '/^-----END/ { exit } body && !/^=/ { print } /^$/ { body = 1 }' "$KEY" | base64 -d
+}
+
+hex() {
+    od -An -v -tx1 | tr -d ' \n'
+}
+
+# Replaces file $1 with stdin, which must be $2 bytes. A symbolic link stays one.
+replace() {
+    new=$(mktemp "$1.XXXXXX") || return 1
+    if cat >"$new" && [ "$(wc -c <"$new")" -eq "$2" ] &&
+        chown --reference="$1" "$new" && chmod --reference="$1" "$new" && mv -f "$new" "$1"; then
+        return 0
+    fi
+    rm -f "$new"
+    return 1
+}
+
+add_to_keyring() {
+    ring=$(readlink -f "$1") && [ -f "$ring" ] && [ -s "$ring" ] || return 1
+    size=$(wc -c <"$ring")
+    if grep -qa '^-----BEGIN PGP PUBLIC KEY BLOCK-----' "$ring"; then
+        # The second line of the key material is enough to know the key again.
+        grep -qxF "$(sed '1,/^$/d' "$KEY" | sed -n 2p)" "$ring" && return 0
+        # The newline is for a keyring that does not end with one.
+        { cat "$ring"; echo; cat "$KEY"; } | replace "$ring" $((size + 1 + $(wc -c <"$KEY"))) || return 1
+    else
+        # Only a plain OpenPGP public key ring can be extended by appending.
+        case $(head -c 1 "$ring" | hex) in 98 | 99 | c6) ;; *) return 1 ;; esac
+        key=$(binary_key | hex)
+        [ -n "$key" ] || return 1
+        case $(hex <"$ring") in *"$key"*) return 0 ;; esac
+        { cat "$ring"; binary_key; } | replace "$ring" $((size + ${#key} / 2)) || return 1
+    fi
+    echo "s9s-tools: added the Severalnines release key to $ring"
+}
+
+add_shared() {
+    cmp -s "$KEY" "$SHARED" && return 0
+    [ ! -d "$SHARED" ] && mkdir -p "${SHARED%/*}" && new=$(mktemp "$SHARED.XXXXXX") || return 1
+    if cat "$KEY" >"$new" && chmod 644 "$new" && mv -f "$new" "$SHARED"; then
+        echo "s9s-tools: added the Severalnines release key as $SHARED"
+        return 0
+    fi
+    rm -f "$new"
+    return 1
+}
+
+add_key() {
+    [ -s "$KEY" ] || { warn "$KEY is missing"; return; }
+    entries | sort -u | while read -r value; do
+        if [ "$value" = - ]; then
+            add_shared || warn "could not write $SHARED"
+            continue
+        fi
+        # The value can hold several keyrings, a fingerprint or a whole key.
+        ring=
+        set -f
+        for word in $(echo "$value" | tr ',' ' '); do
+            case $word in /*) ring=$word; break ;; esac
+        done
+        case $value in *-----BEGIN*) ring= ;; esac
+        if [ -z "$ring" ]; then
+            warn "a repository entry has a signed-by without a keyring file, which was left as it is"
+        elif ! add_to_keyring "$ring"; then
+            warn "could not add the Severalnines release key to $ring"
+        fi
+    done
+}
+
+if [ "$1" = configure ]; then
+    (add_key) || true
+fi
+
+#DEBHELPER#
+
+exit 0

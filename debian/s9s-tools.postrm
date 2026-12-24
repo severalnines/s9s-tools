@@ -1,0 +1,14 @@
+#!/bin/sh
+# The keys stay when the package is removed, because a repository entry that is
+# still there needs them to install it again. On purge, the shared copy goes
+# when no entry for the repository is left. Keyrings that belong to an entry
+# are never changed here, they were there before this package.
+
+if [ "$1" = purge ] &&
+    ! grep -rqsE 'repo\.severalnines\.com(:[0-9]+)?/+s9s-tools/' /etc/apt/sources.list /etc/apt/sources.list.d; then
+    rm -f /etc/apt/trusted.gpg.d/severalnines-release.asc
+fi
+
+#DEBHELPER#
+
+exit 0

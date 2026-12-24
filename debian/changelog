@@ -31,6 +31,8 @@ s9s-tools (1.9.2026112523-release1) UNRELEASED; urgency=medium
     --add-node becomes a replica of.
 
   [ Severalnines ]
+  * Debian and Ubuntu: add the Severalnines release key to the keys that APT
+    accepts for the s9s-tools repository, which will change to that key.
   * Testing release 1.9.2026092808.
   * Testing release 1.9.2026092909.
   * Testing release 1.9.2026093007.
