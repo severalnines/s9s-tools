@@ -1048,10 +1048,15 @@ namespace
         if (detail.contains("no administrator certificate for this cluster"))
             return "No administrator certificate for this cluster. Use "
                    "--admin-cert=enable with --force.";
-        if (detail.contains("certificate expired")
-            || detail.contains("certificate store expired on"))
+        // A server certificate can also expire during the TLS handshake.
+        // Only the controller's administrator identity warrants renewal.
+        if (detail.startsWith(
+                    "the administrator certificate in cmon's "
+                    "certificate store expired on "))
             return "Certificate expired. Use --admin-cert=renew with --force.";
-        if (detail.contains("is not yet valid"))
+        if (detail.startsWith(
+                    "the administrator certificate in cmon's "
+                    "certificate store is not yet valid"))
             return "The administrator certificate is not yet valid.";
         if (detail.contains("private key is missing or mismatched"))
             return "The administrator private key is missing or mismatched.";
@@ -1352,8 +1357,9 @@ namespace
         }
         S9sString message;
         message.sprintf(
-                "Submitted. Check completion with s9s job --log --job-id=%d "
-                "--controller=https://%s:%d",
+                "Submitted job %d to https://%s:%d. Verify the serving "
+                "controller and use credentials scoped to that controller "
+                "to inspect this job.",
                 jobId,
                 STR(client.hostName()),
                 client.port());
