@@ -41,6 +41,8 @@ binary:
 	dh_testdir
 	dh_installdirs
 	$(MAKE) $(PARALLEL_MAKEFLAGS) DESTDIR=$(PWD)/debian/tmp install
+	install -D -m 644 debian/severalnines-release.asc \
+		debian/tmp/usr/share/s9s-tools/severalnines-release.asc
 	dh_install --sourcedir=debian/tmp
 	dh_makeshlibs
 	dh_fixperms
