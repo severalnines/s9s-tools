@@ -102,6 +102,33 @@ class AdminCertificate(unittest.TestCase):
             self.assertEqual(result["message"], reason)
             self.assertEqual(self.server.calls[3][1]["job"]["job_spec"]["job_data"], {"force": False})
 
+    def test_wait_surfaces_restart_reason_from_job_log(self):
+        reason = "Changing administrator access requires a restart of every node. No node was changed. To allow this, run the job with force."
+        failed = dict(OK, job=dict(job_id=17, cluster_id=8, status="FAILED", status_text="Job failed."))
+        failure = dict(job_id=17, message_status="JOB_FAILED", message_text=reason)
+        log = dict(failed, messages=[dict(failure, job_id=99, message_text="Wrong job"),
+                                     dict(failure, message_text="Job failed."), failure])
+        result = self.invoke([VENDOR, REMOVE, "--wait"], [INFO, CREATE, failed, log], 1)
+        self.assertEqual(result["message"], reason)
+        self.assertEqual(self.server.calls[-1][0], "/v2/jobs/")
+        self.assertEqual(self.server.calls[-1][1]["operation"], "getJobLog")
+
+    def test_admin_completion(self):
+        def complete(*words):
+            script = 'source "$1"; shift; COMP_WORDS=(s9s "$@"); COMP_CWORD=$#; _s9s; echo "${COMPREPLY[@]}"'
+            result = subprocess.run(["bash", "-c", script, "bash",
+                                     BINARY.parents[1] / "doc" / "s9s_completion", "elastic", *words],
+                                    check=True, capture_output=True, text=True)
+            return result.stdout.split()
+
+        self.assertIn(VENDOR, complete("--vend"))
+        self.assertIn(ENABLE, complete(VENDOR, "--admin"))
+        self.assertIn("--force", complete(VENDOR, RENEW, "--fo"))
+        self.assertIn("--expire-days=", complete(VENDOR, ENABLE, "--ex"))
+        self.assertNotIn("--force", complete(VENDOR, CHECK, ""))
+        self.assertNotIn("--expire-days=", complete(VENDOR, REMOVE, ""))
+        self.assertNotIn(VENDOR, complete("--list-users", ""))
+
     def test_submit_once(self):
         args = [VENDOR, ENABLE, "--force"]
         result = self.invoke(args, [INFO, CREATE])
