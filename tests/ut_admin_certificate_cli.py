@@ -5,14 +5,24 @@ import os
 import subprocess
 import unittest
 
-from ut_elastic_cli import BINARY
 import ut_elastic_cli
+from ut_elastic_cli import BINARY
 
 VENDOR = "--vendor=opensearch"
 ENABLE = "--admin-cert=enable"
 CHECK = "--admin-cert=check"
 RENEW = "--admin-cert=renew"
 REMOVE = "--admin-cert=remove"
+
+
+OK = {"request_status": "Ok"}
+DENIED = {"request_status": "AccessDenied"}
+MEMBERS = [dict(class_name="CmonElasticHost", hostname=h) for h in ("a", "b", "c")]
+CLUSTER = dict(cluster_id=8, cluster_type="ELASTIC", vendor="opensearch",
+               hosts=MEMBERS + [dict(class_name="CmonHost", hostname="helper")])
+INFO = dict(OK, cluster=CLUSTER)
+CREATE = dict(OK, job=dict(job_id=17, cluster_id=8, status="DEFINED"))
+FINISH = dict(OK, job=dict(job_id=17, cluster_id=8, status="FINISHED"))
 
 
 class AdminCertificate(unittest.TestCase):
@@ -51,6 +61,130 @@ class AdminCertificate(unittest.TestCase):
                      ["--opensearch", ENABLE]):
             with self.subTest(args=args):
                 self.invoke(args, code=6)
+
+
+    def test_requires_action_specific_options(self):
+        for args in ([CHECK, "--wait"], [CHECK, "--force"], [CHECK, "--expire-days=7"],
+                     [REMOVE, "--expire-days=7"], [ENABLE, "--force=false"],
+                     [RENEW, "--wait", "--wait"], [ENABLE, "--index=orders:read"],
+                     [ENABLE, "--password-stdin"], [CHECK, "--name=reader"]):
+            with self.subTest(args=args):
+                self.invoke([VENDOR, *args], code=6)
+        for days in ("", "6", "3651", "7.1", "-7", "8days", "4294967303"):
+            with self.subTest(days=days):
+                self.invoke([VENDOR, ENABLE, "--expire-days=" + days], code=6)
+
+    def test_job_command_consent_and_wait(self):
+        for action, command, days in ((ENABLE, "enable", 7), (RENEW, "renew", 3650),
+                                      (REMOVE, "remove", None)):
+            args = [VENDOR, action, "--force", "--wait"]
+            expected = {"force": True}
+            if days:
+                args.append(f"--expire-days={days}")
+                expected["expire_days"] = days
+            result = self.invoke(args, [INFO, CREATE, FINISH])
+            self.assertEqual((result["job_id"], result["status"]), (17, "FINISHED"))
+            lookup, submit, poll = self.server.calls[2:]
+            self.assertEqual((lookup[0], lookup[1]["operation"], lookup[1]["cluster_id"]),
+                             ("/v2/clusters/", "getClusterInfo", 8))
+            self.assertEqual((submit[0], submit[1]["operation"], submit[1]["cluster_id"]),
+                             ("/v2/jobs/", "createJobInstance", 8))
+            self.assertEqual(submit[1]["job"]["job_spec"],
+                             dict(command=command + "_admin_certificate", job_data=expected))
+            self.assertEqual((poll[0], poll[1]["operation"], poll[1]["job_id"]),
+                             ("/v2/jobs/", "getJobInstance", 17))
+
+    def test_refusals(self):
+        reason = "Changing administrator access requires a restart of every node."
+        for action in (ENABLE, RENEW, REMOVE):
+            failed = dict(OK, job=dict(job_id=17, cluster_id=8, status="FAILED", status_text=reason))
+            result = self.invoke([VENDOR, action, "--wait"], [INFO, CREATE, failed], 1)
+            self.assertEqual(result["message"], reason)
+            self.assertEqual(self.server.calls[3][1]["job"]["job_spec"]["job_data"], {"force": False})
+
+    def test_submit_once(self):
+        args = [VENDOR, ENABLE, "--force"]
+        result = self.invoke(args, [INFO, CREATE])
+        self.assertEqual(result["status"], "SUBMITTED")
+        self.assertIn("17", result["message"])
+        for lost in (b"", OK, dict(OK, job=dict(job_id=0, cluster_id=8)),
+                     b"HTTP/1.0 302 Found\r\nLocation: /v2/jobs/\r\nContent-Length: 0\r\n\r\n"):
+            self.invoke(args, [INFO, lost], 7)
+            self.assertEqual(len(self.server.calls), 4)
+        self.invoke(args, [INFO], 5, change_pin=True)
+        self.assertEqual(len(self.server.calls), 3)
+
+    def test_wait_fails_closed(self):
+        for response in (DENIED, b"", dict(OK, job=dict(FINISH["job"], job_id=19)),
+                         dict(OK, job=dict(FINISH["job"], cluster_id=9)), OK):
+            result = self.invoke([VENDOR, REMOVE, "--force", "--wait"],
+                                 [INFO, CREATE, response], 7)
+            self.assertEqual(result["job_id"], 17)
+            self.assertEqual(len(self.server.calls), 5)
+        aborted = dict(OK, job=dict(FINISH["job"], status="ABORTED"))
+        self.invoke([VENDOR, ENABLE, "--force", "--wait"], [INFO, CREATE, aborted], 1)
+        running = dict(OK, job=dict(FINISH["job"], status="RUNNING"))
+        self.invoke([VENDOR, ENABLE, "--force", "--wait"], [INFO, CREATE, running, FINISH])
+
+    def test_open_search_only(self):
+        for action in (ENABLE, CHECK, RENEW, REMOVE):
+            wrong = dict(OK, cluster=dict(CLUSTER, vendor="elasticsearch"))
+            result = self.invoke([VENDOR, action], [wrong], 2)
+            self.assertIn("OpenSearch only", result["message"])
+            self.assertEqual(len(self.server.calls), 3)
+        for invalid in (dict(CLUSTER, cluster_id=9), dict(CLUSTER, vendor=""),
+                        dict(CLUSTER, cluster_type="MYSQLCLUSTER"), {}):
+            self.invoke([VENDOR, REMOVE, "--force"], [dict(OK, cluster=invalid)], 8)
+            self.assertEqual(len(self.server.calls), 3)
+
+    def test_denied_or_missing(self):
+        for reply, code in ((DENIED, 3), ({"request_status": "ObjectNotFound"}, 4)):
+            for answers in ([reply], [INFO, reply]):
+                result = self.invoke([VENDOR, CHECK], answers, code)
+                self.assertNotIn("nodes", result)
+
+    def test_check(self):
+        result = self.invoke([VENDOR, CHECK], [INFO, OK, INFO])
+        self.assertEqual(result["nodes"], [dict(hostname=h, status="accepted") for h in "abc"])
+        before, check, after = self.server.calls[2:]
+        self.assertTrue(before[1]["with_hosts"] and after[1]["with_hosts"])
+        self.assertEqual((check[0], check[1]["operation"], check[1]["cluster_id"]),
+                         ("/v2/backup/", "checkAdminCertificateAccepted", 8))
+        refused = dict(request_status="InvalidRequest", nodes_not_accepting_admin_certificate=["b"],
+                       unreachable_nodes=["c"])
+        partial = self.invoke([VENDOR, CHECK], [INFO, refused, INFO], 2)
+        self.assertEqual(partial["nodes"], [dict(hostname="a", status="unknown"),
+                                            dict(hostname="b", status="refusing"),
+                                            dict(hostname="c", status="unreachable")])
+        reason = "No administrator certificate for this cluster."
+        disabled = dict(request_status="InvalidRequest", error_string=reason,
+                        nodes_not_accepting_admin_certificate=list("abc"))
+        output = self.invoke([VENDOR, CHECK], [INFO, disabled, INFO], 2, human=True)
+        self.assertEqual(output.count(reason), 1)
+        self.assertIn("a: refusing", output)
+        expired = dict(request_status="InvalidRequest", error_string="Certificate expired.")
+        result = self.invoke([VENDOR, CHECK], [INFO, expired, INFO], 2)
+        self.assertEqual(result["message"], "Certificate expired.")
+        self.assertNotIn("accepted", json.dumps(result))
+
+    def test_never_infer_acceptance_from_incomplete_evidence(self):
+        changed = dict(OK, cluster=dict(CLUSTER, hosts=MEMBERS[:2]))
+        for answers in ([INFO, OK, changed], [dict(OK, cluster=dict(CLUSTER, hosts=[]))],
+                        [INFO, dict(OK, unreachable_nodes=["c"]), INFO],
+                        [INFO, dict(OK, nodes_not_accepting_admin_certificate="b"), INFO],
+                        [INFO, dict(request_status="InvalidRequest", unreachable_nodes=["missing"]), INFO],
+                        [INFO, dict(request_status="InvalidRequest", unreachable_nodes=["b"],
+                                    nodes_not_accepting_admin_certificate=["b"]), INFO]):
+            result = self.invoke([VENDOR, CHECK], answers, 8)
+            self.assertNotIn("nodes", result)
+
+    def test_help(self):
+        for command in ("elastic", "backup"):
+            help_text = subprocess.check_output([BINARY, command, "--help"], text=True)
+            self.assertIn("s9s elastic --vendor=opensearch --admin-cert=enable", help_text)
+            for word in ("check", "renew", "remove", "--force", "--expire-days"):
+                self.assertIn(word, help_text)
+        self.assertNotIn("Elasticsearch only", " ".join(help_text.split()))
 
 
 if __name__ == "__main__":

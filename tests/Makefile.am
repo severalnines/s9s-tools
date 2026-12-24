@@ -2,7 +2,7 @@
 # Copyright (C) 2016 severalnines.com
 #
 
-EXTRA_DIST = ut_elastic_cli.py ut_snapshot_repository_cli.py
+EXTRA_DIST = ut_elastic_cli.py ut_admin_certificate_cli.py ut_snapshot_repository_cli.py
 
 SUBDIRS =     	     \
 	ut_library       \
