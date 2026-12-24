@@ -1153,6 +1153,38 @@ namespace
         return field(job, "job_id").toInt();
     }
 
+    // CMON can close a failed job with only "Job failed." as status_text.
+    // Recover the restart refusal from that job without dumping its full log.
+    void restartRefusal(S9sRpcClient &client, int id, int jobId, Map &result)
+    {
+        Map query;
+        query["operation"]  = "getJobLog";
+        query["cluster_id"] = id;
+        query["job_id"]     = jobId;
+        query["limit"]      = 20;
+        query["log_level"]  = "FAILED";
+        if (!client.elasticRequest(query))
+            return;
+        const auto &reply = client.reply();
+        if (stringField(reply, "request_status") != "Ok"
+            || certificateJobId(field(reply, "job").toVariantMap(), id)
+                    != jobId)
+            return;
+        for (const auto &item : field(reply, "messages").toVariantList())
+        {
+            const auto &entry   = item.toVariantMap();
+            auto        message = stringField(entry, "message_text");
+            if (field(entry, "job_id").isInt()
+                && field(entry, "job_id").toInt() == jobId
+                && message.contains("restart") && message.contains("force")
+                && textValue(message))
+            {
+                result["message"] = message;
+                return;
+            }
+        }
+    }
+
     Code
     waitCertificateJob(S9sRpcClient &client, int id, int jobId, Map &result)
     {
@@ -1238,7 +1270,14 @@ namespace
             return S9sOptions::UnverifiedWrite;
         result["job_id"] = jobId;
         if (args.at("wait").toBoolean())
-            return waitCertificateJob(client, id, jobId, result);
+        {
+            auto code = waitCertificateJob(client, id, jobId, result);
+            if (code == S9sOptions::JobFailed && !args.at("force").toBoolean()
+                && stringField(result, "status") == "FAILED"
+                && !stringField(result, "message").contains("restart"))
+                restartRefusal(client, id, jobId, result);
+            return code;
+        }
         S9sString message;
         message.sprintf(
                 "Submitted. Check completion with s9s job --log --job-id=%d",

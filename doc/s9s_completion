@@ -86,7 +86,23 @@ function _s9s()
         main_opt+="--disable-user --create-role --update-role --delete-role"
         opts="--controller= --controller-cert-sha256= --cluster-id= --user= --key-file= --json "
         if ! _s9s_has_options $main_opt; then
-            opts+="--help $main_opt"
+            local admin_actions="--admin-cert=enable --admin-cert=check --admin-cert=renew --admin-cert=remove"
+            if [[ $prev == --vendor ]]; then
+                opts="opensearch"
+            elif [[ $prev == --admin-cert ]]; then
+                opts="enable check renew remove"
+            elif _s9s_has_options $admin_actions --admin-cert; then
+                opts+="--vendor=opensearch "
+                if _s9s_has_options --admin-cert=enable --admin-cert=renew enable renew; then
+                    opts+="--expire-days= --force --wait"
+                elif _s9s_has_options --admin-cert=remove remove; then
+                    opts+="--force --wait"
+                fi
+            elif _s9s_has_options --vendor=opensearch --vendor; then
+                opts+="$admin_actions"
+            else
+                opts+="--help $main_opt --vendor=opensearch $admin_actions"
+            fi
         else
             opts+="--name= "
             if _s9s_has_options --create-user --reset-password; then

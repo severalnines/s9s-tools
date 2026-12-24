@@ -437,7 +437,8 @@ S9sRpcClient::elasticRequest(const S9sVariantMap &request, bool *started)
     const auto operation = request.at("operation").toString();
     if (operation == "checkAdminCertificateAccepted")
         return pinnedRequest("/v2/backup/", request, started);
-    if (operation == "createJobInstance" || operation == "getJobInstance")
+    if (operation == "createJobInstance" || operation == "getJobInstance"
+        || operation == "getJobLog")
         return pinnedRequest("/v2/jobs/", request, started);
     return pinnedRequest("/v2/clusters/", request, started);
 }
