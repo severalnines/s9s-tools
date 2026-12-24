@@ -17,7 +17,7 @@ REMOVE = "--admin-cert=remove"
 
 OK = {"request_status": "Ok"}
 DENIED = {"request_status": "AccessDenied"}
-MEMBERS = [dict(class_name="CmonElasticHost", hostname=h) for h in ("a", "b", "c")]
+MEMBERS = [dict(class_name="CmonElasticHost", hostname=h, hostId=i) for i, h in enumerate("abc", 1)]
 CLUSTER = dict(cluster_id=8, cluster_type="ELASTIC", vendor="opensearch",
                hosts=MEMBERS + [dict(class_name="CmonHost", hostname="helper")])
 INFO = dict(OK, cluster=CLUSTER)
@@ -36,8 +36,10 @@ class AdminCertificate(unittest.TestCase):
         self.server.change_pin, self.server.reject_login = change_pin, False
         proc = subprocess.run([BINARY, "elastic", *self.common, *args,
                                *([] if human else ["--json"])],
-                              env=dict(os.environ, HOME=str(self.home)),
+                              env=dict(os.environ, HOME=str(self.home), CMON_CONTROLLER="https://wrong:9444"),
                               capture_output=True, text=True, timeout=10)
+        self.stderr = proc.stderr
+        self.assertNotIn("private-token", proc.stdout + proc.stderr)
         self.assertEqual(proc.returncode, code, (proc.stdout, proc.stderr))
         self.assertFalse(self.server.answers)
         if code == 6:
@@ -84,6 +86,8 @@ class AdminCertificate(unittest.TestCase):
                 expected["expire_days"] = days
             result = self.invoke(args, [INFO, CREATE, FINISH])
             self.assertEqual((result["job_id"], result["status"]), (17, "FINISHED"))
+            self.assertIn(f"https://127.0.0.1:{self.server.server_port}", self.stderr)
+            self.assertIn("17", self.stderr)
             lookup, submit, poll = self.server.calls[2:]
             self.assertEqual((lookup[0], lookup[1]["operation"], lookup[1]["cluster_id"]),
                              ("/v2/clusters/", "getClusterInfo", 8))
@@ -128,12 +132,17 @@ class AdminCertificate(unittest.TestCase):
         self.assertNotIn("--force", complete(VENDOR, CHECK, ""))
         self.assertNotIn("--expire-days=", complete(VENDOR, REMOVE, ""))
         self.assertNotIn(VENDOR, complete("--list-users", ""))
+        split = ["--user", "=", "renew", "--admin-cert", "="]
+        self.assertNotIn("--force", complete(*split, "check", ""))
+        self.assertNotIn("--expire-days=", complete(*split, "remove", ""))
+        self.assertIn("--expire-days=", complete(*split, "renew", ""))
 
     def test_submit_once(self):
         args = [VENDOR, ENABLE, "--force"]
         result = self.invoke(args, [INFO, CREATE])
         self.assertEqual(result["status"], "SUBMITTED")
         self.assertIn("17", result["message"])
+        self.assertIn(f"--controller=https://127.0.0.1:{self.server.server_port}", result["message"])
         for lost in (b"", OK, dict(OK, job=dict(job_id=0, cluster_id=8)),
                      b"HTTP/1.0 302 Found\r\nLocation: /v2/jobs/\r\nContent-Length: 0\r\n\r\n"):
             self.invoke(args, [INFO, lost], 7)
@@ -175,6 +184,7 @@ class AdminCertificate(unittest.TestCase):
         self.assertEqual(result["nodes"], [dict(hostname=h, status="accepted") for h in "abc"])
         before, check, after = self.server.calls[2:]
         self.assertTrue(before[1]["with_hosts"] and after[1]["with_hosts"])
+        self.assertTrue(before[1].get("refresh_now") and after[1].get("refresh_now"))
         self.assertEqual((check[0], check[1]["operation"], check[1]["cluster_id"]),
                          ("/v2/backup/", "checkAdminCertificateAccepted", 8))
         refused = dict(request_status="InvalidRequest", nodes_not_accepting_admin_certificate=["b"],
@@ -204,6 +214,28 @@ class AdminCertificate(unittest.TestCase):
                                     nodes_not_accepting_admin_certificate=["b"]), INFO]):
             result = self.invoke([VENDOR, CHECK], answers, 8)
             self.assertNotIn("nodes", result)
+
+    def test_replaced_member(self):
+        changed = [dict(MEMBERS[0], hostId=99), *MEMBERS[1:]]
+        result = self.invoke([VENDOR, CHECK], [INFO, OK, dict(OK, cluster=dict(CLUSTER, hosts=changed))], 8)
+        self.assertNotIn("nodes", result)
+
+    def test_preserve_check_error_when_inventory_lost(self):
+        expired = dict(request_status="InvalidRequest", error_string="Certificate expired.")
+        result = self.invoke([VENDOR, CHECK], [INFO, expired, b""], 5)
+        self.assertIn("expired", result["message"])
+        self.assertNotIn("nodes", result)
+
+    def test_diagnostics_do_not_repeat_credentials(self):
+        detail = "https://alice:private-token@host"
+        for human in (False, True):
+            error = dict(request_status="InvalidRequest", error_string=detail)
+            self.invoke([VENDOR, CHECK], [INFO, error, INFO], 2, human)
+            job = dict(FINISH["job"], status="FAILED", status_text=detail)
+            failed = dict(OK, job=job)
+            self.invoke([VENDOR, RENEW, "--force", "--wait"], [INFO, CREATE, failed], 1, human)
+            log = dict(failed, messages=[dict(job_id=17, message_text="restart force " + detail)])
+            self.invoke([VENDOR, RENEW, "--wait"], [INFO, CREATE, failed, log], 1, human)
 
     def test_help(self):
         for command in ("elastic", "backup"):
