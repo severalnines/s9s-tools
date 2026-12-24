@@ -79,6 +79,8 @@ trap cleanup EXIT
 # The directory name is the one that project.spec expects in master.zip.
 mkdir "$work/src"
 git -C "$root" archive --prefix=s9s-tools-master/ "$commit" | tar -x -C "$work/src"
+# The build images come from the same commit.
+recipes=$work/src/s9s-tools-master/packaging
 
 # All changes below are made in this copy only. configure.ac takes the version
 # that "s9s --version" shows from the first changelog entry, so the RPMs need
@@ -150,7 +152,7 @@ for target in "${targets[@]}"; do
     mkdir -p "$out/$target" "$work/$target"
     # The image is used by its ID, as another build can move the tag meanwhile.
     docker build ${build_args[@]+"${build_args[@]}"} --build-arg "BASE=$base" --iidfile "$work/$target.iid" \
-        -t "$prefix-$target" -f "$root/packaging/Dockerfile.$kind" "$root/packaging"
+        -t "$prefix-$target" -f "$recipes/Dockerfile.$kind" "$recipes"
     container="$prefix-$target-${work##*.}"
     docker run --rm --name "$container" ${run_args[@]+"${run_args[@]}"} \
         -e "JOBS=$jobs" -e "OWNER=$(id -u)" -e "GROUP=$(id -g)" \

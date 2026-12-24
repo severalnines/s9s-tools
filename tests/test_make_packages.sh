@@ -13,8 +13,14 @@ cat > "$tmp/bin/docker" <<'STUB'
 set -euo pipefail
 case $1 in
     build)
-        while [[ $1 != --iidfile ]]; do shift; done
-        echo image > "$2"
+        while [[ $# -gt 1 ]]; do
+            case $1 in
+                --iidfile) echo image > "$2" ;;
+                -f) cp "$2" "$SEEN.dockerfile" ;;
+            esac
+            shift
+        done
+        cp "$1/Dockerfile.deb" "$SEEN.context"
         ;;
     run)
         args=("$@")
@@ -58,8 +64,16 @@ grep -qx '    GIT_VERSION="12"' "$SEEN/s9s-tools-master/configure.ac" || fail "b
 if FAIL=debian12 make_packages -b 13 debian12; then fail "a failed build passed"; fi
 check debian12 ''
 
-# A copy of the repository with a bad RELEASE_VERSION.
+# The build image comes from HEAD too, not from uncommitted changes.
 git clone -q "$root" "$tmp/clone"
+echo "# changed" >> "$tmp/clone/packaging/Dockerfile.deb"
+"$tmp/clone/packaging/make-packages.sh" -b 1 -o "$tmp/out" debian12 > "$tmp/log" 2>&1 || fail "build with a changed Dockerfile"
+for used in dockerfile context; do
+    git -C "$tmp/clone" show HEAD:packaging/Dockerfile.deb | cmp -s - "$SEEN.$used" || fail "the $used is not the committed one"
+done
+git -C "$tmp/clone" checkout -q -- packaging
+
+# The same copy with a bad RELEASE_VERSION.
 for bad in 1.10 1.10.0-1 01.2.3 '1.10.0;id' 1.9.x ''; do
     echo "$bad" > "$tmp/clone/RELEASE_VERSION"
     git -C "$tmp/clone" -c user.name=t -c user.email=t@test.invalid -c commit.gpgsign=false commit -qam bad
