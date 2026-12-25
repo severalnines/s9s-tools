@@ -1,6 +1,6 @@
 .TH S9S-ELASTIC 1 "December 14, 2026"
 .SH NAME
-s9s-elastic \- manage Elasticsearch and OpenSearch users and index roles
+s9s-elastic \- manage search users, roles and OpenSearch administrator certificates
 .SH SYNOPSIS
 .B s9s elastic
 .I ACTION
@@ -12,9 +12,9 @@ s9s-elastic \- manage Elasticsearch and OpenSearch users and index roles
 .RB [ \-\-json ]
 .RI [ OPTIONS ]
 .SH DESCRIPTION
-These commands use CMON's Elastic security RPCs. The operator is a
-ClusterControl user. The target is a database account or role.
-For writes, connect directly to one controller. The CLI checks that
+The operator is a ClusterControl user. These commands manage a database
+account, a role or the OpenSearch administrator certificate.
+For account and role writes, connect directly to one controller. The CLI checks that
 capabilities.verified_security_writes is true on that cluster before each
 mutation. This requires a controller advertising the CLUS-9946 and CLUS-9947
 fixes. Older controllers can still serve inventory reads.
@@ -42,6 +42,56 @@ of the trusted controller leaf certificate is 64 hex digits without separators.
 Obtain the certificate through a trusted channel. The CLI checks this exact pin
 before authentication and each RPC, without a fallback endpoint, redirect
 or automatic retry. Update the pin after certificate rotation.
+.SH OPENSEARCH ADMINISTRATOR CERTIFICATE
+Use a controller with administrator certificate jobs and per-node readiness
+diagnostics. The operator needs cluster write access even for a check,
+plus permission to submit and inspect jobs for changes.
+Supply the connection arguments above and
+\fB\-\-vendor=opensearch\fR explicitly. The CLI checks the registered
+vendor. Confirm that the actual nodes match the registration.
+.PP
+.B EXAMPLE
+.nf
+s9s elastic --vendor=opensearch --admin-cert=enable \\
+    --cluster-id=8 --force --expire-days=365 --wait \\
+    --controller=https://db.example.org:9500 \\
+    --controller-cert-sha256="$pin" \\
+    --user=admin --key-file="$HOME/.s9s/admin.key"
+.fi
+.PP
+Obtain the trusted pin as shown in EXAMPLES. Select one action.
+.TP
+.B \-\-admin-cert=enable
+Install the controller identity for restoring OpenSearch cluster state,
+plugin configuration or a full cluster. Allow a rolling restart of nodes
+that need the change.
+.TP
+.B \-\-admin-cert=check
+Check whether every member accepts the certificate. The CLI infers acceptance
+from controller success and matching fresh registered search member snapshots (hostname and host ID)
+before and after the check. This does not detect membership changes reversed
+between reads. On refusal, only explicitly reported exceptions are classified
+as refusing or unreachable. Other nodes remain unknown. On older controllers
+a refusal alone does not establish its cause. The command exits nonzero
+unless all members accept. Do not supply job options.
+.TP
+.B \-\-admin-cert=renew
+Replace the certificate and retire the old administrator identity.
+Every node restarts in turn.
+.TP
+.B \-\-admin-cert=remove
+Retire the controller identity and remove its key. Every node restarts
+in turn. Restores that require this identity need it enabled again.
+.PP
+For enable and renew, \fB\-\-expire-days=N\fR sets the validity from
+7 through 3650 days (default 3650). For changes, \fB\-\-force\fR consents
+to restarts. Use \fB\-\-wait\fR to wait for FINISHED and see refusal details.
+Without it, success means submission only. Verify the serving controller
+matches the reported HTTPS endpoint before inspecting the job ID.
+Use credentials scoped to that controller. A different controller can have
+an unrelated job with the same ID. With \fB\-\-wait\fR the CLI prints
+the job ID and endpoint to standard error before polling the pinned
+controller. A failed wait does not cancel the job. Inspect it before retrying.
 .SH INVENTORY
 .TP
 .B \-\-list-users
@@ -116,12 +166,17 @@ again before applying the update.
 Remove an unused role. CMON checks holders and enforces operator permissions.
 .SH OUTPUT AND EXIT STATUS
 Use \fB\-\-json\fR for one object with exit_code and outcome after successful
-option parsing. Writes include only recognized status and effect fields.
-Messages from the engine are withheld. Check both the exit status and any
+option parsing. Certificate jobs return job_id and status when known.
+A check reports nodes with hostname and status. A certificate refusal
+can include a controller message. Account and role results withhold
+engine messages. Check both the exit status and any
 partial effects. Never retry an ambiguous creation as an overwrite.
 .TP
 .B 0
 Success or help.
+.TP
+.B 1
+Certificate job failed or was aborted.
 .TP
 .B 2
 Request refused, including a controller without verified write support,
@@ -184,4 +239,5 @@ elastic --delete-role --name=reader
 .SH SEE ALSO
 .BR s9s (1),
 .BR s9s-account (1),
+.BR s9s-backup (1),
 .BR s9s-user (1)

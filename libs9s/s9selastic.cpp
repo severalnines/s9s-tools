@@ -71,17 +71,36 @@ namespace
              "--controller=https://HOST:PORT\n"
              "  --controller-cert-sha256=HEX --user=CMON_USER --key-file=PATH "
              "[--json]\n"
-             "Manage Elasticsearch and OpenSearch database accounts. Choose "
+             "Manage Elasticsearch and OpenSearch accounts or OpenSearch "
+             "administrator certificates. Choose "
              "one action:");
         for (const auto &command : commands)
             printf("  %-19s %s\n", command.flag, command.arguments);
+        puts("  --vendor=opensearch --admin-cert=enable|check|renew|remove\n"
+             "    Use the explicit controller, pin, user, key and cluster ID "
+             "above.\n"
+             "    Cluster write access is required even for check.\n"
+             "    enable and renew take --expire-days=N (7 to 3650, default "
+             "3650).\n"
+             "    Changes need --force to allow rolling restarts. Renewal and\n"
+             "    removal restart every member. Use --wait to verify "
+             "completion.\n"
+             "    check infers acceptance from aggregate success and a stable\n"
+             "    membership snapshot. A partial response can leave nodes "
+             "unknown.\n"
+             "    s9s elastic --vendor=opensearch --admin-cert=enable --force "
+             "--wait \\\n"
+             "      --cluster-id=ID --controller=https://HOST:PORT "
+             "--user=USER \\\n"
+             "      --key-file=PATH --controller-cert-sha256=HEX");
         puts("Lists are comma-separated. Use --roles= for none. Repeat --index "
              "for additional groups.\n"
              "Supply a single LF-terminated password via a pipe or redirected "
              "file. Never pass it in argv.\n"
              "Use a trusted SHA-256 leaf certificate fingerprint (64 hex "
              "digits) and an RSA key.\n"
-             "Writes require a direct CMON endpoint advertising "
+             "Account and role writes require a direct CMON endpoint "
+             "advertising "
              "verified_security_writes.\n"
              "Example action: --create-role --name=reader "
              "--index=orders-*:read\n"
@@ -167,6 +186,35 @@ namespace
         const auto &v = field(map, key);
         return v.isString() ? v.toString() : S9sString();
     }
+
+    bool certificateOptions(
+            std::map<std::string, std::string> &args, S9sVariantMap &options)
+    {
+        const auto action = args.at("--admin-cert");
+        const bool check  = action == "check";
+        if (args["--vendor"] != "opensearch"
+            || (!check && action != "enable" && action != "renew"
+                && action != "remove")
+            || (check && (args.count("--force") || args.count("--wait"))))
+            return false;
+        if (args.count("--expire-days"))
+        {
+            int days = positiveId(args.at("--expire-days"));
+            if (check || action == "remove" || days < 7 || days > 3650)
+                return false;
+            options["expire_days"] = days;
+        }
+        options["admin_cert"] = action;
+        options["force"]      = bool(args.count("--force"));
+        options["wait"]       = bool(args.count("--wait"));
+        for (auto option : { "--admin-cert",
+                             "--vendor",
+                             "--expire-days",
+                             "--force",
+                             "--wait" })
+            args.erase(option);
+        return true;
+    }
 } // namespace
 
 // Parse exact spellings here, without getopt abbreviations or inherited
@@ -194,8 +242,9 @@ S9sOptions::readElasticOptions(int argc, char *argv[])
             return false;
         auto end = arg.find('=');
         auto key = arg.substr(0, end);
-        if (end == std::string::npos && arg != "--json"
-            && arg != "--password-stdin")
+        const bool flag = key == "--json" || key == "--password-stdin"
+                || key == "--wait" || key == "--force";
+        if (end == std::string::npos && !flag)
         {
             if (selected)
                 return false;
@@ -211,8 +260,7 @@ S9sOptions::readElasticOptions(int argc, char *argv[])
                 return false;
         }
         else if (
-                (end == std::string::npos)
-                        != (key == "--json" || key == "--password-stdin")
+                (end == std::string::npos) != flag
                 || !args.emplace(
                                 key,
                                 end == std::string::npos ? ""
@@ -220,7 +268,8 @@ S9sOptions::readElasticOptions(int argc, char *argv[])
                             .second)
             return false;
     }
-    if (!selected)
+    const bool admin = args.count("--admin-cert");
+    if (admin == bool(selected))
         return false;
 
     const auto &url   = args["--controller"];
@@ -242,7 +291,9 @@ S9sOptions::readElasticOptions(int argc, char *argv[])
         return false;
 
     S9sVariantMap request, options;
-    std::string   action   = selected->flag;
+    if (admin && !certificateOptions(args, options))
+        return false;
+    std::string   action   = admin ? "" : selected->flag;
     bool          read     = action.find("--list-") == 0;
     bool          create   = action == "--create-user";
     bool          change   = action == "--change-roles";
@@ -253,9 +304,10 @@ S9sOptions::readElasticOptions(int argc, char *argv[])
         || role != !groups.empty())
         return false;
 
-    request["operation"]  = selected->rpc;
+    if (!admin)
+        request["operation"] = selected->rpc;
     request["cluster_id"] = id;
-    if (!read || args.count("--name"))
+    if (!admin && (!read || args.count("--name")))
     {
         if (!textValue(args["--name"]))
             return false;
@@ -964,6 +1016,360 @@ namespace
         return S9sOptions::ExitOk;
     }
 
+    // Controller diagnostics can embed remote URLs and credentials. Recognize
+    // common refusals but never forward free-form messages or job logs.
+    const char *restartGuidance(const S9sString &detail)
+    {
+        if (detail.contains(
+                    "Changing administrator access requires a restart of every "
+                    "node."))
+        {
+            if (detail.contains("No node was changed.")
+                && detail.contains("run the job with force"))
+                return "Changing administrator access requires a restart of "
+                       "every node. "
+                       "No node was changed. To allow this, run the job with "
+                       "force.";
+            return "Changing administrator access requires a restart of every "
+                   "node.";
+        }
+        if (detail.contains("restarts the nodes")
+            && detail.contains("No node was changed.")
+            && detail.contains("run the job with force"))
+            return "Enabling the administrator certificate requires a rolling "
+                   "restart. "
+                   "No node was changed. Run the job with --force to allow it.";
+        return nullptr;
+    }
+
+    const char *checkGuidance(const Map &reply)
+    {
+        auto detail = stringField(reply, "error_string").toLower();
+        if (detail.contains("no administrator certificate for this cluster"))
+            return "No administrator certificate for this cluster. Use "
+                   "--admin-cert=enable with --force.";
+        // A server certificate can also expire during the TLS handshake.
+        // Only the controller's administrator identity warrants renewal.
+        if (detail.startsWith(
+                    "the administrator certificate in cmon's "
+                    "certificate store expired on "))
+            return "Certificate expired. Use --admin-cert=renew with --force.";
+        if (detail.startsWith(
+                    "the administrator certificate in cmon's "
+                    "certificate store is not yet valid"))
+            return "The administrator certificate is not yet valid.";
+        if (detail.contains("private key is missing or mismatched"))
+            return "The administrator private key is missing or mismatched.";
+        if (detail.contains("not supported")
+            || detail.contains("unknown operation"))
+            return "This controller does not support the administrator "
+                   "certificate check.";
+        return "The controller refused the administrator certificate check.";
+    }
+
+    Code certificateReply(const Map &reply, Map &result)
+    {
+        const auto status = stringField(reply, "request_status");
+        if (status == "Ok")
+            return S9sOptions::ExitOk;
+        if (status == "AccessDenied" || status == "AuthRequired")
+            return S9sOptions::AccessDenied;
+        if (status == "ObjectNotFound" || status == "ClusterNotFound")
+            return S9sOptions::NotFound;
+        result["message"]
+                = "The controller refused the request. Check support for "
+                  "administrator certificates.";
+        return S9sOptions::Failed;
+    }
+
+    using Members = std::map<S9sString, int>;
+
+    Code registeredCluster(
+            S9sRpcClient &client, int id, Map &result, Members *members)
+    {
+        Map request;
+        request["operation"]  = "getClusterInfo";
+        request["cluster_id"] = id;
+        request["with_hosts"] = members != nullptr;
+        request["refresh_now"] = true;
+        if (!client.elasticRequest(request))
+            return S9sOptions::ConnectionError;
+        auto code = certificateReply(client.reply(), result);
+        if (code != S9sOptions::ExitOk)
+            return code;
+
+        const auto &cluster = field(client.reply(), "cluster").toVariantMap();
+        const auto  vendor  = stringField(cluster, "vendor");
+        if (!field(cluster, "cluster_id").isInt()
+            || field(cluster, "cluster_id").toInt() != id
+            || stringField(cluster, "cluster_type").toUpper() != "ELASTIC"
+            || (vendor != "elasticsearch" && vendor != "opensearch"))
+            return S9sOptions::IncompleteInventory;
+        if (vendor != "opensearch")
+        {
+            result["message"]
+                    = "Administrator certificates are for OpenSearch only.";
+            return S9sOptions::Failed;
+        }
+        if (!members)
+            return S9sOptions::ExitOk;
+        std::set<int> ids;
+        for (const auto &item : field(cluster, "hosts").toVariantList())
+        {
+            const auto &host = item.toVariantMap();
+            const auto  type = stringField(host, "class_name");
+            if (type.empty())
+                return S9sOptions::IncompleteInventory;
+            if (type != "CmonElasticHost")
+                continue;
+            auto name = stringField(host, "hostname");
+            const auto &value  = field(host, "hostId");
+            int         hostId = value.isInt()
+                    ? value.toInt()
+                    : positiveId(stringField(host, "hostId"));
+            if (!textValue(name) || hostId <= 0 || !ids.insert(hostId).second
+                || !members->emplace(name, hostId).second)
+                return S9sOptions::IncompleteInventory;
+        }
+        return members->empty() ? S9sOptions::IncompleteInventory
+                                : S9sOptions::ExitOk;
+    }
+
+    Code checkCertificate(
+            S9sRpcClient &client, int id, Map &result, const Members &before)
+    {
+        Map request;
+        request["operation"]  = "checkAdminCertificateAccepted";
+        request["cluster_id"] = id;
+        if (!client.elasticRequest(request))
+            return S9sOptions::ConnectionError;
+        // The next request replaces the client's reply.
+        const Map  reply  = client.reply();
+        const auto status = stringField(reply, "request_status");
+        if (status != "Ok" && status != "InvalidRequest")
+            return certificateReply(reply, result);
+        if (status == "InvalidRequest")
+            result["message"] = checkGuidance(reply);
+        Members after;
+        Map     inventoryError;
+        auto    code = registeredCluster(client, id, inventoryError, &after);
+        if (code != S9sOptions::ExitOk || before != after)
+        {
+            result["inventory_error"]
+                    = before != after && code == S9sOptions::ExitOk
+                    ? "Cluster membership changed during the check."
+                    : "Could not confirm cluster membership after the check.";
+            return code == S9sOptions::ExitOk ? S9sOptions::IncompleteInventory
+                                              : code;
+        }
+
+        // The RPC returns an aggregate OK, or lists exceptions. A TLS error
+        // can clear the refusal list, so never infer success by subtraction.
+        const bool                        ok = status == "Ok";
+        std::map<S9sString, const char *> exceptions;
+        for (auto key :
+             { "nodes_not_accepting_admin_certificate", "unreachable_nodes" })
+        {
+            if (!reply.contains(key))
+                continue;
+            const auto &names = reply.at(key);
+            if (!stringList(names))
+                return S9sOptions::IncompleteInventory;
+            const char *state = S9sString(key) == "unreachable_nodes"
+                    ? "unreachable"
+                    : "refusing";
+            for (const auto &item : names.toVariantList())
+            {
+                auto name = item.toString();
+                if (ok || !before.count(name)
+                    || !exceptions.emplace(name, state).second)
+                    return S9sOptions::IncompleteInventory;
+            }
+        }
+        if (ok
+            && (reply.contains("required_job_command")
+                || !stringField(reply, "error_string").empty()))
+            return S9sOptions::IncompleteInventory;
+        List nodes;
+        for (const auto &member : before)
+        {
+            const auto &name = member.first;
+            Map node;
+            node["hostname"] = name;
+            auto it          = exceptions.find(name);
+            node["status"]   = ok            ? "accepted"
+                    : it == exceptions.end() ? "unknown"
+                                             : it->second;
+            nodes.push_back(node);
+        }
+        result["nodes"] = nodes;
+        return ok ? S9sOptions::ExitOk : S9sOptions::Failed;
+    }
+
+    int certificateJobId(const Map &job, int id)
+    {
+        if (!field(job, "cluster_id").isInt()
+            || field(job, "cluster_id").toInt() != id
+            || !field(job, "job_id").isInt())
+            return 0;
+        return field(job, "job_id").toInt();
+    }
+
+    // CMON can close a failed job with only "Job failed." as status_text.
+    // Recover the restart refusal from that job without dumping its full log.
+    void restartRefusal(S9sRpcClient &client, int id, int jobId, Map &result)
+    {
+        Map query;
+        query["operation"]  = "getJobLog";
+        query["cluster_id"] = id;
+        query["job_id"]     = jobId;
+        query["limit"]      = 20;
+        query["log_level"]  = "FAILED";
+        if (!client.elasticRequest(query))
+            return;
+        const auto &reply = client.reply();
+        if (stringField(reply, "request_status") != "Ok"
+            || certificateJobId(field(reply, "job").toVariantMap(), id)
+                    != jobId)
+            return;
+        for (const auto &item : field(reply, "messages").toVariantList())
+        {
+            const auto &entry   = item.toVariantMap();
+            auto message = restartGuidance(stringField(entry, "message_text"));
+            if (field(entry, "job_id").isInt()
+                && field(entry, "job_id").toInt() == jobId && message)
+            {
+                result["message"] = message;
+                return;
+            }
+        }
+    }
+
+    Code
+    waitCertificateJob(S9sRpcClient &client, int id, int jobId, Map &result)
+    {
+        Map poll;
+        poll["operation"]  = "getJobInstance";
+        poll["cluster_id"] = id;
+        poll["job_id"]     = jobId;
+        const Names active = { "DEFINED",  "DEQUEUED", "SCHEDULED",  "RUNNING",
+                               "RUNNING2", "RUNNING3", "RUNNING_EXT" };
+        // Bound polling. The job can outlive this process. A failed poll
+        // cannot establish failure of a job already accepted by CMON.
+        for (int attempt = 0; attempt < 3600; ++attempt)
+        {
+            if (attempt)
+                sleep(2);
+            if (!client.elasticRequest(poll))
+                return S9sOptions::UnverifiedWrite;
+            const auto &reply = client.reply();
+            const auto &job   = field(reply, "job").toVariantMap();
+            if (stringField(reply, "request_status") != "Ok"
+                || certificateJobId(job, id) != jobId)
+            {
+                if (certificateReply(reply, result) == S9sOptions::AccessDenied)
+                    result["message"]
+                            = "Access denied while waiting. Check this job "
+                              "before retrying.";
+                return S9sOptions::UnverifiedWrite;
+            }
+            auto status = stringField(job, "status");
+            if (active.count(status))
+                continue;
+            if (status != "FINISHED" && status != "FAILED"
+                && status != "ABORTED")
+                return S9sOptions::UnverifiedWrite;
+            result["status"] = status;
+            if (status == "FINISHED")
+                return S9sOptions::ExitOk;
+            const auto guidance
+                    = restartGuidance(stringField(job, "status_text"));
+            result["message"] = guidance
+                    ? guidance
+                    : "Certificate job did not finish successfully. Inspect "
+                      "the job on this controller.";
+            return S9sOptions::JobFailed;
+        }
+        return S9sOptions::UnverifiedWrite;
+    }
+
+    Code
+    adminCertificate(S9sRpcClient &client, int id, const Map &args, Map &result)
+    {
+        auto       action = stringField(args, "admin_cert");
+        Members    members;
+        const bool check = action == "check";
+        auto       code  = registeredCluster(
+                client,
+                id,
+                result,
+                check ? &members : nullptr);
+        if (code != S9sOptions::ExitOk)
+            return code;
+        if (check)
+            return checkCertificate(client, id, result, members);
+
+        Map data, spec, job, request;
+        data["force"] = args.at("force");
+        if (args.contains("expire_days"))
+            data["expire_days"] = args.at("expire_days");
+        if (action == "enable")
+            spec["command"] = "enable_admin_certificate";
+        else if (action == "renew")
+            spec["command"] = "renew_admin_certificate";
+        else if (action == "remove")
+            spec["command"] = "remove_admin_certificate";
+        else
+            return S9sOptions::BadOptions;
+        spec["job_data"]     = data;
+        job["class_name"]    = "CmonJobInstance";
+        job["job_spec"]      = spec;
+        job["title"]         = action + " OpenSearch administrator certificate";
+        request["class_name"] = "CmonRpcRequest";
+        request["operation"]  = "createJobInstance";
+        request["cluster_id"] = id;
+        request["job"]        = job;
+        bool started          = false;
+        if (!client.elasticRequest(request, &started))
+            return started ? S9sOptions::UnverifiedWrite
+                           : S9sOptions::ConnectionError;
+        const auto &reply  = client.reply();
+        auto        status = stringField(reply, "request_status");
+        if (status == "InvalidRequest" || status == "AccessDenied"
+            || status == "AuthRequired" || status == "ObjectNotFound"
+            || status == "ClusterNotFound")
+            return certificateReply(reply, result);
+        int jobId = certificateJobId(field(reply, "job").toVariantMap(), id);
+        if (status != "Ok" || jobId <= 0)
+            return S9sOptions::UnverifiedWrite;
+        result["job_id"] = jobId;
+        if (args.at("wait").toBoolean())
+        {
+            fprintf(stderr,
+                    "Waiting for job %d on https://%s:%d\n",
+                    jobId,
+                    STR(client.hostName()),
+                    client.port());
+            auto code = waitCertificateJob(client, id, jobId, result);
+            if (code == S9sOptions::JobFailed && !args.at("force").toBoolean()
+                && stringField(result, "status") == "FAILED"
+                && !stringField(result, "message").contains("restart"))
+                restartRefusal(client, id, jobId, result);
+            return code;
+        }
+        S9sString message;
+        message.sprintf(
+                "Submitted job %d to https://%s:%d. Verify the serving "
+                "controller and use credentials scoped to that controller "
+                "to inspect this job.",
+                jobId,
+                STR(client.hostName()),
+                client.port());
+        result["status"]  = "SUBMITTED";
+        result["message"] = message;
+        return S9sOptions::ExitOk;
+    }
+
     Code runElastic(S9sOptions &options, Map &result)
     {
         const auto &args    = options.elasticOptions();
@@ -987,6 +1393,12 @@ namespace
                 result["refusal"] = "invalid_private_key";
             return S9sOptions::AccessDenied;
         }
+        if (args.contains("admin_cert"))
+            return adminCertificate(
+                    client,
+                    request.at("cluster_id").toInt(),
+                    args,
+                    result);
         auto op = stringField(request, "operation");
         if (!read)
         {
@@ -1041,6 +1453,8 @@ namespace
         {
         case S9sOptions::ExitOk:
             return "ok";
+        case S9sOptions::JobFailed:
+            return "job failed";
         case S9sOptions::NotFound:
             return "not found in visible inventory";
         case S9sOptions::AccessDenied:
@@ -1082,7 +1496,17 @@ S9sBusinessLogic::executeElastic()
     for (const auto &entry : result)
     {
         auto label = entry.first;
-        if (label == "users" || label == "roles")
+        if (label == "nodes")
+        {
+            for (const auto &item : entry.second.toVariantList())
+            {
+                const auto &node = item.toVariantMap();
+                printf("%s: %s\n",
+                       STR(stringField(node, "hostname")),
+                       STR(stringField(node, "status")));
+            }
+        }
+        else if (label == "users" || label == "roles")
         {
             for (const auto &item : entry.second.toVariantList())
             {

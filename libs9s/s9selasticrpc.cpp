@@ -432,6 +432,14 @@ S9sRpcClient::elasticRequest(const S9sVariantMap &request, bool *started)
 {
     if (started)
         *started = false;
-    return m_priv->m_authenticated
-            && pinnedRequest("/v2/clusters/", request, started);
+    if (!m_priv->m_authenticated || !request.contains("operation")
+        || !request.at("operation").isString())
+        return false;
+    const auto operation = request.at("operation").toString();
+    if (operation == "checkAdminCertificateAccepted")
+        return pinnedRequest("/v2/backup/", request, started);
+    if (operation == "createJobInstance" || operation == "getJobInstance"
+        || operation == "getJobLog")
+        return pinnedRequest("/v2/jobs/", request, started);
+    return pinnedRequest("/v2/clusters/", request, started);
 }

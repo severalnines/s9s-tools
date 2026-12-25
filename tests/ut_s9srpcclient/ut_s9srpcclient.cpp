@@ -393,6 +393,24 @@ UtS9sRpcClient::testCreate()
     S9S_COMPARE(client1.port(), 4242);
     S9S_COMPARE(client2.port(), client1.port());
     S9S_COMPARE(client3.port(), client1.port());
+
+    S9sRpcClient local("127.0.0.1", 1, "", false);
+    local.m_priv->m_authenticated = true;
+    bool          started         = true;
+    S9sVariantMap request;
+    S9S_VERIFY(!local.elasticRequest(request, &started));
+    S9S_VERIFY(!started);
+    // pinnedRequest clears the old reply before attempting any connection.
+    // A malformed operation must stop earlier, even on an offline client.
+    local.m_priv->m_reply["sentinel"] = true;
+    request["operation"] = 8;
+    started              = true;
+    S9S_VERIFY(!local.elasticRequest(request, &started));
+    S9S_VERIFY(!started);
+    S9S_VERIFY(local.reply().contains("sentinel"));
+    request["operation"] = "getClusterInfo";
+    S9S_VERIFY(!local.elasticRequest(request, &started));
+    S9S_VERIFY(!local.reply().contains("sentinel"));
     return true;
 }
 
