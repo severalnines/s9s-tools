@@ -95,10 +95,16 @@ class AdminCertificate(unittest.TestCase):
                              ("/v2/clusters/", "getClusterInfo", 8))
             self.assertEqual((submit[0], submit[1]["operation"], submit[1]["cluster_id"]),
                              ("/v2/jobs/", "createJobInstance", 8))
-            self.assertEqual(submit[1]["job"]["job_spec"],
-                             dict(command=command + "_admin_certificate", job_data=expected))
-            self.assertEqual((poll[0], poll[1]["operation"], poll[1]["job_id"]),
-                             ("/v2/jobs/", "getJobInstance", 17))
+            # Match the complete create_job envelope used by the controller
+            # fixture. CMON refuses a job missing the instance discriminator
+            # before examining the command or creating a job ID.
+            payload = {k: v for k, v in submit[1].items() if k not in ("request_id", "request_created")}
+            self.assertEqual(payload, dict(
+                operation="createJobInstance", class_name="CmonRpcRequest", cluster_id=8,
+                job=dict(class_name="CmonJobInstance", title=command + " OpenSearch administrator certificate",
+                         job_spec=dict(command=command + "_admin_certificate", job_data=expected))))
+            self.assertEqual((poll[0], poll[1]["operation"], poll[1]["job_id"], poll[1]["cluster_id"]),
+                             ("/v2/jobs/", "getJobInstance", 17, 8))
 
     def test_refusals(self):
         reason = "Changing administrator access requires a restart of every node."
@@ -124,7 +130,9 @@ class AdminCertificate(unittest.TestCase):
         for fragment in ("No node was changed", "restart", "force"):
             self.assertIn(fragment, result["message"])
         self.assertEqual(self.server.calls[-1][0], "/v2/jobs/")
-        self.assertEqual(self.server.calls[-1][1]["operation"], "getJobLog")
+        query = self.server.calls[-1][1]
+        self.assertEqual((query["operation"], query["job_id"], query["cluster_id"], query["log_level"]),
+                         ("getJobLog", 17, 8, "FAILED"))
 
     def test_admin_completion(self):
         def complete(*words):
