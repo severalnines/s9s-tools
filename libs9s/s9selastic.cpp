@@ -1322,9 +1322,11 @@ namespace
         else
             return S9sOptions::BadOptions;
         spec["job_data"]     = data;
+        job["class_name"]    = "CmonJobInstance";
         job["job_spec"]      = spec;
         job["title"]         = action + " OpenSearch administrator certificate";
-        request["operation"] = "createJobInstance";
+        request["class_name"] = "CmonRpcRequest";
+        request["operation"]  = "createJobInstance";
         request["cluster_id"] = id;
         request["job"]        = job;
         bool started          = false;
