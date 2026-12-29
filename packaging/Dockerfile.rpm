@@ -1,0 +1,7 @@
+# Build image for the RPMs. The packages are the BuildRequires of project.spec,
+# plus zip for the source archive.
+ARG BASE
+FROM ${BASE}
+RUN dnf -y install rpm-build make zip \
+        bison unzip automake gcc-c++ openssl-devel flex gdb sed \
+    && dnf clean all

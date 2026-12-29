@@ -1,0 +1,9 @@
+# Build image for the DEBs. The packages are the Build-Depends of
+# debian/control, plus what every Debian build environment has.
+ARG BASE
+FROM ${BASE}
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential fakeroot \
+        debhelper automake bison flex gcc libssl-dev \
+    && rm -rf /var/lib/apt/lists/*

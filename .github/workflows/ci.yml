@@ -33,3 +33,6 @@ jobs:
 
       - name: Run unit tests
         run: tests/runalltests.sh
+
+      - name: Test the package build script
+        run: tests/test_make_packages.sh
