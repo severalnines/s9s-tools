@@ -13657,6 +13657,7 @@ S9sOptions::upgradeBackupError()
         return "--elastic-upgrade-backup requires one cluster ID or name.";
 
     if (nodes().size() != 1 || nodes()[0].toNode().hostName().empty()
+        || !hasSnapshotRepositoryNameOption()
         || snapshotRepositoryName().trim().empty())
         return "--elastic-upgrade-backup requires one --nodes host and "
                "--snapshot-repository.";

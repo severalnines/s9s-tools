@@ -15096,7 +15096,16 @@ S9sRpcClient::doExecuteRequest(
     }
 
     replyReceived = S9sDateTime::currentDateTime();
-    const bool parsed = cloneLookup
+    const auto operation   = request.valueByPath("operation").toString();
+    const bool privatePoll = (options->isCloneRequested()
+                              || options->getBool("elastic_upgrade_backup"))
+            && (operation == "getJobInstance" || operation == "getJobLog");
+    const bool strict = cloneLookup || privatePoll
+            || operation == "cloneJobInstance"
+            || (options->getBool("elastic_upgrade_backup")
+                && (operation == "getClusterInfo"
+                    || operation == "createJobInstance"));
+    const bool parsed = strict
             ? parseJobObject(m_priv->m_jsonReply, m_priv->m_reply)
             : m_priv->m_reply.parse(STR(m_priv->m_jsonReply));
     if (!parsed)
@@ -15116,10 +15125,6 @@ S9sRpcClient::doExecuteRequest(
 
     // Only the private lookup needs the specification. Keep it out of
     // diagnostic files and JSON output, including the final clone reply.
-    const auto operation   = request.valueByPath("operation").toString();
-    const bool privatePoll = (options->isCloneRequested()
-                              || options->getBool("elastic_upgrade_backup"))
-            && (operation == "getJobInstance" || operation == "getJobLog");
     const bool hideSpec = cloneLookup
             ? !m_priv->m_reply.isOk()
             : privatePoll || operation == "cloneJobInstance";

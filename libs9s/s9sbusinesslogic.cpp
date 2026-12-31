@@ -2792,7 +2792,8 @@ validJobPoll(const S9sRpcReply &reply, int jobId)
 
     const auto id     = reply.valueByPath("/job/job_id");
     const auto status = reply.valueByPath("/job/status");
-    if ((id.isInt() || id.isULongLong())
+    if ((reply.contains("request_status") != reply.contains("requestStatus"))
+        && (id.isInt() || id.isULongLong())
         && id.toULongLong() == static_cast<ulonglong>(jobId)
         && status.isString() && !status.toString().empty())
         return true;

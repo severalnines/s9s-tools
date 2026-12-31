@@ -276,7 +276,8 @@ class UpgradeBackup(Loopback):
                       b'"status":"FINISHED"}}']:
             for option in ("--wait", "--log"):
                 with self.subTest(option=option, reply=reply):
-                    self.s9s(UPGRADE + [option], [INFO, CREATED] + [reply] * 5, code=2)
+                    # The last read checks for an allocated cluster ID after polling.
+                    self.s9s(UPGRADE + [option], [INFO, CREATED] + [reply] * 4 + [CREATED], code=2)
 
     def test_escaped_job_spec_redacted(self):
         job = dict(job_id=42, status="FINISHED", job_spec=dict(job_data=dict(
