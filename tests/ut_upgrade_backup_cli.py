@@ -247,6 +247,48 @@ class UpgradeBackup(Loopback):
                 self.assertEqual(calls[4]["operation"], LOGIN)
                 self.assertEqual(calls[5]["job_id"], 42)
 
+    def test_repository_must_be_explicit(self):
+        env = self.configured(1)
+        Path(env["S9S_USER_CONFIG"]).write_text("[global]\nsnapshot_repository = implicit\n")
+        args = without(UPGRADE, "--snapshot-repository")
+        _, err, calls = self.s9s(args, code=6, environment=env)
+        self.assertEqual(calls, [])
+        self.assertIn("--snapshot-repository", err)
+        _, _, calls = self.s9s(UPGRADE, [INFO, CREATED], environment=env)
+        self.assertEqual(calls[-1]["job"]["job_spec"]["job_data"]["snapshot_repository"],
+                         "my_s3_repo")
+
+    def test_duplicate_fields(self):
+        info = json.dumps(INFO).replace('"elastic_upgrade_supported": true',
+                                        '"elastic_upgrade_supported": false,'
+                                        '"elastic_upgrade_supported": true')
+        created = b'{"request_status":"Ok","job":{"job_id":0,"job_id":42}}'
+        for answers, operations in (([info.encode()], [LOGIN, "getClusterInfo"]),
+                                    ([INFO, created], [LOGIN, "getClusterInfo", "createJobInstance"])):
+            with self.subTest(answers=answers):
+                _, _, calls = self.s9s(UPGRADE, answers, code=2)
+                self.assertEqual(self.operations(calls), operations)
+
+    def test_poll_ambiguous_status(self):
+        for reply in [dict(requestStatus="Ok", request_status="AccessDenied",
+                           job=dict(job_id=42, status="FINISHED")),
+                      b'{"request_status":"Ok","job":{"job_id":42,"status":"FAILED",'
+                      b'"status":"FINISHED"}}']:
+            for option in ("--wait", "--log"):
+                with self.subTest(option=option, reply=reply):
+                    self.s9s(UPGRADE + [option], [INFO, CREATED] + [reply] * 5, code=2)
+
+    def test_escaped_job_spec_redacted(self):
+        job = dict(job_id=42, status="FINISHED", job_spec=dict(job_data=dict(
+            shell_command="echo escaped-sentinel")))
+        reply = json.dumps(dict(request_status="Ok", job=job)).replace("job_spec", r"job\u005fspec").encode()
+        for mode, args, answers in (("job", CLONE, [source({}), reply]),
+                                     ("backup", UPGRADE + ["--wait"], [INFO, CREATED, reply])):
+            with self.subTest(mode=mode):
+                out, err, _ = self.s9s(args + ["--print-json"], answers, mode=mode)
+                self.assertIn("42", out)
+                self.assertNotIn("escaped-sentinel", out + err)
+
     def test_help(self):
         out, err, calls = self.s9s(["--help"])
         self.assertEqual(calls, [])

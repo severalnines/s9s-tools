@@ -108,6 +108,7 @@ UtS9sOptions::runTest(const char *testName)
     PERFORM_TEST(testElasticRestoreLists, retval);
     PERFORM_TEST(testElasticRestoreTimeoutMinutes, retval);
     PERFORM_TEST(testSnapshotRepositoryRestartNodes, retval);
+    PERFORM_TEST(testUpgradeBackupRepository, retval);
 
     return retval;
 }
@@ -3304,6 +3305,25 @@ UtS9sOptions::testSnapshotRepositoryRestartNodes()
         S9S_COMPARE(options->exitStatus(), S9sOptions::BadOptions);
     }
 
+    S9sOptions::uninit();
+    return true;
+}
+
+bool
+UtS9sOptions::testUpgradeBackupRepository()
+{
+    S9sOptions::uninit();
+    auto       *options = S9sOptions::instance();
+    const char *argv[]
+            = { "s9s",      "backup",      "--cluster-id=1",
+                "--create", "--nodes=os1", "--elastic-upgrade-backup",
+                nullptr };
+    int argc = sizeof(argv) / sizeof(argv[0]) - 1;
+    S9S_VERIFY(options->m_userConfig.parse(
+            "[global]\nsnapshot_repository = implicit\n"));
+    S9S_COMPARE(options->snapshotRepositoryName(), "implicit");
+    S9S_VERIFY(!options->readOptions(&argc, (char **)argv));
+    S9S_VERIFY(options->errorString().contains("--snapshot-repository"));
     S9sOptions::uninit();
     return true;
 }
