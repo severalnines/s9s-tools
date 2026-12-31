@@ -299,6 +299,8 @@ class S9sOptions
         bool addRepo() const;
         S9sString dropRepo() const;
         S9sString backupRepo() const;
+        S9sString          upgradeBackupError();
+        static const char *upgradeBackupWarning();
         S9sString repoPath() const;
 
         bool hasCredentialNameOption() const;

@@ -34,6 +34,18 @@ s9s backup \\
     --wait
 .fi
 
+.B EXAMPLE (OpenSearch upgrade snapshot)
+.nf
+s9s backup \\
+    --create \\
+    --cluster-id=1 \\
+    --nodes=os1:9200 \\
+    --backup-method=elasticsearch-snapshot \\
+    --snapshot-repository=my_s3_repo \\
+    --elastic-upgrade-backup \\
+    --wait
+.fi
+
 .B EXAMPLE (PostgreSQL partial backup)
 .nf
 s9s backup \\
@@ -1026,13 +1038,32 @@ printf() function interprets it as one percent sign.
 .\"
 .\"
 .TP
+.B \-\^\-elastic\-upgrade\-backup
+With \fB\-\-create\fP, take an immediate snapshot for an OpenSearch upgrade.
+Specify a cluster ID or name, one node and an existing snapshot repository.
+The method defaults to \fBelasticsearch-snapshot\fP in this mode.
+The controller must report OpenSearch and support for upgrades.
+Omit this switch for an ordinary backup.
+.PP
+The snapshot includes all open indices, including hidden data such as
+Query Insights, and omits global state. Only \fB.opendistro_security\fP
+is excluded. Do not use this mode with a custom Security index name.
+Its data may be included. Export Security separately before upgrading.
+Recovery requires vendor-native tools. Ordinary ClusterControl restore
+and restore-based verification are unavailable for these snapshots.
+.PP
+Do not combine this switch with a schedule, recurrence, partial selection,
+a separate Security exclusion or \fB\-\-test-server\fP. To repeat the backup,
+run the create command again so that the CLI checks the target afresh.
+
+.TP
 .BI \-\^\-backup\-method= METHOD
 Controls what backup software is going to be used to create the backup. The
 Cmon controller currently supports the following methods: ndb, mysqldump,
 mariadb-dump, xtrabackupfull, xtrabackupincr, mariabackupfull,
 mariabackupincr, mongodump, percona-backup-mongodb, pgdump, pgdumpall,
 pg_basebackup, pgbackrestfull, pgbackrestincr, pgbackrestdiff,
-clickhouse-native, clickhouse-native-incr.
+clickhouse-native, clickhouse-native-incr, elasticsearch-snapshot.
 
 For ClickHouse clusters, \fIclickhouse-native\fP creates a full backup using
 the native ClickHouse BACKUP SQL command.  \fIclickhouse-native-incr\fP

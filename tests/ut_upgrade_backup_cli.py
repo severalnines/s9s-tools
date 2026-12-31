@@ -75,20 +75,20 @@ class UpgradeBackup(Loopback):
             dict(elastic_upgrade_supported="true"), dict(elastic_upgrade_supported=1))]
         for key in ("vendor", "elastic_upgrade_supported"):
             cases.append(dict(INFO, cluster={k: v for k, v in CLUSTER.items() if k != key}))
-        cases.extend([dict(cluster=CLUSTER), dict(INFO, request_status="AccessDenied"),
+        cases.extend([dict(cluster=CLUSTER), dict(INFO, requestStatus="Ok", request_status="Error"), dict(INFO, request_status="AccessDenied"),
                       dict(INFO, clusters=[CLUSTER]), dict(request_status="Ok")])
         for answer in cases:
             with self.subTest(answer=answer):
-                _, err, calls = self.s9s(UPGRADE, [answer], code=1)
+                _, err, calls = self.s9s(UPGRADE, [answer], code=2)
                 self.assertEqual(self.operations(calls), [LOGIN, "getClusterInfo"])
                 self.assertIn("OpenSearch", err)
         _, _, calls = self.s9s(without(UPGRADE, "--cluster-id") + ["--cluster-name=other"],
-                               [INFO], code=1)
+                               [INFO], code=2)
         self.assertEqual(self.operations(calls), [LOGIN, "getClusterInfo"])
 
     def test_incompatible_arguments(self):
         for option in ("--recurrence=* * * * *", "--schedule=2030-01-01T12:00:00",
-                       "--test-server=os2", "--backup-method=pgdump", "--databases=logs",
+                       "--test-server=os2", "--backup-method=", "--backup-method=pgdump", "--databases=logs",
                        "--include-tables=x", "--exclude-tables=x", "--schemas=x",
                        "--exclude-schemas=x", "--schema-only", "--data-only",
                        "--elastic-exclude-security", "--elastic-restore-indices=x",
@@ -97,7 +97,7 @@ class UpgradeBackup(Loopback):
             with self.subTest(option=option):
                 _, _, calls = self.s9s(UPGRADE + [option], code=6)
                 self.assertEqual(calls, [])
-        for args in [without(UPGRADE, key) for key in
+        for args in [CREATE + ["--elastic-upgrade"]] + [without(UPGRADE, key) for key in
                      ("--nodes", "--snapshot-repository", "--cluster-id")] + [
                          [FLAG, action] for action in ("--restore", "--create-schedule",
                                                       "--list", "--verify", "--delete")]:
@@ -108,31 +108,39 @@ class UpgradeBackup(Loopback):
     def test_configured_conflict(self):
         env = self.configured(1)
         for setting in ("backup_method = pgdump", "test_server = host", "schedule = tomorrow",
-                        "recurrence = daily", "elastic_exclude_security = true"):
+                        "recurrence = daily", "include_schemas = logs", "elastic_exclude_security = true"):
             with self.subTest(setting=setting):
                 Path(env["S9S_USER_CONFIG"]).write_text("[global]\n" + setting + "\n")
-                _, err, calls = self.s9s(without(UPGRADE, "--backup-method"), code=1,
+                _, err, calls = self.s9s(without(UPGRADE, "--backup-method"), code=2,
                                          environment=env)
                 self.assertEqual(self.operations(calls), [LOGIN])
                 self.assertIn(FLAG, err)
 
     def test_refuse_clone(self):
-        for answer in (source(dict(elastic_upgrade_backup=True)),
+        encoded = source(dict(elastic_upgrade_backup=True))
+        encoded["job"]["job_spec"] = json.dumps(encoded["job"]["job_spec"])
+        for answer in (source(dict(elastic_upgrade_backup=True)), encoded,
                        source(dict(elastic_upgrade_backup="false")), source(None),
-                       dict(source({}), job=dict(job_id=17)), dict(request_status="AccessDenied"),
-                       dict(source({}), total=2), dict(source({}), jobs=[]),
+                       dict(source({}), job=dict(job_id=17)),
+                       dict(source({}), job=dict(job_id=17, job_spec=dict(command="backup"))), dict(request_status="AccessDenied"),
+                       dict(source({}), total=2), dict(source({}), requestStatus="Error"), dict(source({}), jobs=[]),
                        dict(source({}), job=dict(source({})["job"], job_id=18))):
             with self.subTest(answer=answer):
-                _, err, calls = self.s9s(CLONE, [answer], code=1, mode="job")
+                _, err, calls = self.s9s(CLONE, [answer], code=2, mode="job")
                 self.assertEqual(self.operations(calls), [LOGIN, "getJobInstance"])
                 self.assertEqual(calls[1]["job_id"], 17)
                 if answer == source(dict(elastic_upgrade_backup=True)):
                     self.assertIn("s9s backup --create", err)
 
     def test_normal_clone(self):
-        for data in ({}, dict(elastic_upgrade_backup=False)):
-            with self.subTest(data=data):
-                _, _, calls = self.s9s(CLONE, [source(data), CREATED], mode="job")
+        plain = source({})
+        encoded = source({})
+        encoded["job"]["job_spec"] = json.dumps(plain["job"]["job_spec"])
+        other = source({})
+        other["job"]["job_spec"] = dict(command="restart")
+        for answer in (plain, encoded, other, source(dict(elastic_upgrade_backup=False))):
+            with self.subTest(answer=answer):
+                _, _, calls = self.s9s(CLONE, [answer, CREATED], mode="job")
                 self.assertEqual(self.operations(calls), [LOGIN, "getJobInstance", "cloneJobInstance"])
                 self.assertEqual([c["job_id"] for c in calls[1:]], [17, 17])
 

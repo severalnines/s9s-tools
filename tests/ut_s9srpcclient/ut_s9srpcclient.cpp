@@ -1008,10 +1008,10 @@ UtS9sRpcClient::testCloneJobInstance()
 {
     S9sRpcClientTester client;
     S9sVariantMap      payload, reply, job, spec;
-    spec["command"]        = "backup";
-    spec["job_data"]       = S9sVariantMap();
-    job["job_id"]          = 142;
-    job["job_spec"]        = spec;
+    spec["command"]         = "backup";
+    spec["job_data"]        = S9sVariantMap();
+    job["job_id"]           = 142;
+    job["job_spec"]         = spec;
     reply["request_status"] = "Ok";
     reply["job"]            = job;
     client.setReplyFor("getJobInstance", reply);

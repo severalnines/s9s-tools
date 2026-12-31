@@ -196,6 +196,7 @@ function _s9s()
                 opts+="--parallellism= --title= --use-pigz "
                 opts+="--compression-threads= "
                 opts+="--to-individual-files --pitr-compatible --force "
+                opts+="--elastic-upgrade-backup --snapshot-repository= "
                 opts+="--elastic-restore-indices= --elastic-restore-rename-pattern= "
                 opts+="--elastic-restore-rename-replacement= --elastic-restore-cluster-state "
                 opts+="--elastic-restore-feature-states= --elastic-restore-full-cluster "

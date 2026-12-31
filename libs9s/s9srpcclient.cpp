@@ -1767,6 +1767,49 @@ S9sRpcClient::cloneJobInstance(
     S9sVariantMap  request = composeRequest();
     bool           retval;
 
+    // The clone RPC reuses the saved specification without a fresh opt-in.
+    if (!getJobInstance(jobId))
+        return false;
+
+    S9sRpcReply   info = reply();
+    auto          job  = info["job"].toVariantMap();
+    auto          id   = job["job_id"];
+    S9sVariantMap spec;
+    if (job["job_spec"].isVariantMap())
+        spec = job["job_spec"].toVariantMap();
+    else if (
+            job["job_spec"].isString()
+            && !spec.parse(STR(job["job_spec"].toString())))
+        spec.clear();
+
+    const auto command   = spec["command"].toString().trim();
+    const auto dataField = spec.valueByPath("job_data");
+    auto       data      = dataField.toVariantMap();
+    if (!info.isOk() || info.contains("jobs")
+        || (info.contains("requestStatus") && info.contains("request_status"))
+        || (info.contains("total")
+            && (!(info["total"].isInt() || info["total"].isULongLong())
+                || info["total"].toULongLong() != 1))
+        || !(id.isInt() || id.isULongLong()) || jobId < 1
+        || id.toULongLong() != static_cast<ulonglong>(jobId)
+        || !spec["command"].isString() || command.empty()
+        || ((command.toLower() == "backup" || spec.contains("job_data"))
+            && !dataField.isVariantMap())
+        || (data.contains("elastic_upgrade_backup")
+            && !data["elastic_upgrade_backup"].isBoolean()))
+    {
+        setError("Cannot verify the source job for cloning.", "InvalidRequest");
+        return false;
+    }
+    if (data["elastic_upgrade_backup"].toBoolean())
+    {
+        setError(
+                "Cannot clone an upgrade backup. Run s9s backup --create "
+                "with --elastic-upgrade-backup to check eligibility again.",
+                "InvalidRequest");
+        return false;
+    }
+
     request["operation"] = "cloneJobInstance";
     request["job_id"]    = jobId;
 
@@ -10222,12 +10265,54 @@ S9sRpcClient::createBackup()
 {
     S9sOptions     *options      = S9sOptions::instance();
     S9sVariantList  hosts        = options->nodes();
-    S9sString       backupMethod = options->backupMethod();
     S9sVariantMap   request      = composeRequest();
-    S9sVariantMap   job          = composeBackupJob();
-    S9sNode         backupHost;
     S9sString       uri = "/v2/jobs/";
     bool            retval;
+
+    if (options->getBool("elastic_upgrade_backup"))
+    {
+        const auto error = options->upgradeBackupError();
+        if (!error.empty())
+        {
+            setError(error, "InvalidRequest");
+            return false;
+        }
+
+        const auto name = options->clusterName();
+        const int  selected
+                = name.empty() ? options->clusterId() : S9S_INVALID_CLUSTER_ID;
+        if (!getCluster(name, selected))
+            return false;
+
+        S9sRpcReply info      = reply();
+        auto        cluster   = info["cluster"].toVariantMap();
+        const auto  id        = cluster["cluster_id"];
+        const auto  supported = cluster["elastic_upgrade_supported"];
+        if (!info.isOk() || info.contains("clusters")
+            || (info.contains("requestStatus")
+                && info.contains("request_status"))
+            || !(id.isInt() || id.isULongLong()) || id.toULongLong() < 1
+            || id.toULongLong() > INT_MAX
+            || (name.empty() ? selected != id.toInt()
+                             : !cluster["cluster_name"].isString()
+                                || cluster["cluster_name"].toString() != name)
+            || cluster["cluster_type"].toString() != "ELASTIC"
+            || cluster["vendor"].toString() != "opensearch"
+            || !supported.isBoolean() || !supported.toBoolean())
+        {
+            setError(
+                    "Cannot verify an OpenSearch cluster with controller "
+                    "upgrade support.",
+                    "InvalidRequest");
+            return false;
+        }
+
+        request.erase("cluster_name");
+        request["cluster_id"] = id;
+        fprintf(stderr, "%s\n", S9sOptions::upgradeBackupWarning());
+    }
+
+    S9sVariantMap job = composeBackupJob();
 
     // The cluster must be specified.
     if (!options->hasClusterIdOption() && !options->hasClusterNameOption())
@@ -13999,7 +14084,13 @@ S9sRpcClient::composeBackupJob()
     S9sVariantMap   jobData      = composeJobData();
     S9sVariantMap   jobCloudData;
     S9sVariantMap   jobSpec;
-   
+
+    if (options->getBool("elastic_upgrade_backup"))
+    {
+        backupMethod                      = "elasticsearch-snapshot";
+        jobData["elastic_upgrade_backup"] = true;
+    }
+
     if (!backupMethod.empty())
     {
         title.sprintf("Create %s Backup", STR(backupMethod));
