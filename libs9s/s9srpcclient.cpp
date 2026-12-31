@@ -1768,7 +1768,10 @@ S9sRpcClient::cloneJobInstance(
     bool           retval;
 
     // The clone RPC reuses the saved specification without a fresh opt-in.
-    if (!getJobInstance(jobId))
+    m_priv->m_cloneLookup = true;
+    const bool fetched    = getJobInstance(jobId);
+    m_priv->m_cloneLookup = false;
+    if (!fetched)
         return false;
 
     S9sRpcReply info = reply();
@@ -9021,8 +9024,8 @@ S9sRpcClient::submitElasticUpgradeJob(S9sVariantMap &request)
     const bool        validId = (id.isInt() || id.isULongLong())
             && id.toULongLong() > 0 && id.toULongLong() <= INT_MAX;
     if (!retval || created.isRedirect()
-        || (!created.contains("request_status")
-            && !created.contains("requestStatus"))
+        || (created.contains("request_status")
+            == created.contains("requestStatus"))
         || (created.isOk() && !validId))
     {
         S9sString warning
@@ -14871,8 +14874,7 @@ S9sRpcClient::doExecuteRequest(
     bool         isJSonStream = false;
 
     // Saved job specifications can contain credentials in arbitrary fields.
-    const bool cloneLookup = options->isCloneRequested()
-            && request.valueByPath("operation").toString() == "getJobInstance";
+    const bool cloneLookup    = m_priv->m_cloneLookup;
     const bool authentication = uri.startsWith("/v2/auth") || cloneLookup
             || request.contains("content") || sensitivePayload(payload);
     PRINT_LOG("Sending request to '%s'.", STR(uri));
@@ -15110,6 +15112,22 @@ S9sRpcClient::doExecuteRequest(
 
         if (m_priv->m_reply.requestStatus() == S9sRpcReply::AuthRequired)
             m_priv->m_authenticated = false;
+    }
+
+    // Only the private lookup needs the specification. Keep it out of
+    // diagnostic files and JSON output, including the final clone reply.
+    const auto operation   = request.valueByPath("operation").toString();
+    const bool privatePoll = (options->isCloneRequested()
+                              || options->getBool("elastic_upgrade_backup"))
+            && (operation == "getJobInstance" || operation == "getJobLog");
+    const bool hideSpec = cloneLookup
+            ? !m_priv->m_reply.isOk()
+            : privatePoll || operation == "cloneJobInstance";
+    if (hideSpec && m_priv->m_reply.contains("job"))
+    {
+        auto job = m_priv->m_reply["job"].toVariantMap();
+        job.erase("job_spec");
+        m_priv->m_reply["job"] = job;
     }
 
     // The parser can preserve Unicode escapes in keys. Omit ambiguous bodies.

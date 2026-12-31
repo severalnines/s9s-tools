@@ -2847,6 +2847,8 @@ S9sBusinessLogic::waitForJobWithProgress(
 
                 success = client.authenticate();
                 ++nAuthentications;
+                if (success && options->getBool("elastic_upgrade_backup"))
+                    continue;
             } else {
                 nAuthentications = 0;
             }
@@ -2857,7 +2859,8 @@ S9sBusinessLogic::waitForJobWithProgress(
             nFailures = 0;
         } else {
             PRINT_ERROR("%s", STR(reply.errorString()));
-            reply.printJsonFormat();
+            if (!options->getBool("elastic_upgrade_backup"))
+                reply.printJsonFormat();
             ++nFailures;
             if (nFailures > 3)
                 break;
@@ -2993,6 +2996,8 @@ S9sBusinessLogic::waitForJobWithLog(
 
                 success = client.authenticate();
                 ++nAuthentications;
+                if (success && options->getBool("elastic_upgrade_backup"))
+                    continue;
             } else {
                 nAuthentications = 0;
             }
