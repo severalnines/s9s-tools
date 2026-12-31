@@ -75,7 +75,7 @@ class UpgradeBackup(Loopback):
             dict(elastic_upgrade_supported="true"), dict(elastic_upgrade_supported=1))]
         for key in ("vendor", "elastic_upgrade_supported"):
             cases.append(dict(INFO, cluster={k: v for k, v in CLUSTER.items() if k != key}))
-        cases.extend([dict(cluster=CLUSTER), dict(INFO, requestStatus="Ok", request_status="Error"), dict(INFO, request_status="AccessDenied"),
+        cases.extend([dict(cluster=CLUSTER), dict(INFO, requestStatus="Ok", request_status="Error"),
                       dict(INFO, clusters=[CLUSTER]), dict(request_status="Ok")])
         for answer in cases:
             with self.subTest(answer=answer):
@@ -122,7 +122,7 @@ class UpgradeBackup(Loopback):
         for answer in (source(dict(elastic_upgrade_backup=True)), encoded,
                        source(dict(elastic_upgrade_backup="false")), source(None),
                        dict(source({}), job=dict(job_id=17)),
-                       dict(source({}), job=dict(job_id=17, job_spec=dict(command="backup"))), dict(request_status="AccessDenied"),
+                       dict(source({}), job=dict(job_id=17, job_spec=dict(command="backup"))),
                        dict(source({}), total=2), dict(source({}), requestStatus="Error"), dict(source({}), jobs=[]),
                        dict(source({}), job=dict(source({})["job"], job_id=18))):
             with self.subTest(answer=answer):
@@ -143,6 +143,67 @@ class UpgradeBackup(Loopback):
                 _, _, calls = self.s9s(CLONE, [answer, CREATED], mode="job")
                 self.assertEqual(self.operations(calls), [LOGIN, "getJobInstance", "cloneJobInstance"])
                 self.assertEqual([c["job_id"] for c in calls[1:]], [17, 17])
+
+    def test_explicit_selector(self):
+        args = without(UPGRADE, "--cluster-id")
+        for value in ("1oops", "1"):
+            with self.subTest(value=value):
+                _, _, calls = self.s9s(args, code=6, environment={"CMON_CLUSTER_ID": value})
+                self.assertEqual(calls, [])
+        _, _, calls = self.s9s(args + ["--cluster-name=search"], [INFO, CREATED],
+                               environment={"CMON_CLUSTER_ID": "99"})
+        self.assertNotIn("cluster_id", calls[1])
+        self.assertEqual(calls[2]["cluster_id"], 1)
+
+    def test_broken_config(self):
+        env = self.configured(1)
+        Path(env["S9S_USER_CONFIG"]).write_text("[broken\n")
+        _, _, calls = self.s9s(UPGRADE, code=6, environment=env)
+        self.assertEqual(calls, [])
+
+    def test_lookup_error(self):
+        denied = dict(request_status="AccessDenied", error_string="Cannot read source")
+        for args, mode, operation in ((UPGRADE, "backup", "getClusterInfo"),
+                                      (CLONE, "job", "getJobInstance")):
+            with self.subTest(mode=mode):
+                _, err, calls = self.s9s(args, [denied], code=3, mode=mode)
+                self.assertEqual(self.operations(calls), [LOGIN, operation])
+                self.assertIn("Cannot read source", err)
+
+    def test_clone_lookup_private(self):
+        examples = Path(self.home) / "examples"
+        examples.mkdir()
+        job = source(dict(shell_command="echo fixture"))
+        job["job"]["job_spec"]["command"] = "execute"
+        self.s9s(CLONE, [job, CREATED], mode="job",
+                 environment={"S9S_DEBUG_SAVE_REQUEST_EXAMPLES": str(examples)})
+        self.assertTrue((examples / "Ok-cloneJobInstance-rep.json").exists())
+        self.assertFalse((examples / "Ok-getJobInstance-rep.json").exists())
+
+    def test_unconfirmed_registration(self):
+        replies = [dict(request_status="Ok", job=dict(job_id=value))
+                   for value in (0, -1, "42", True, 2147483648)]
+        replies.extend([dict(request_status="Ok"), {}, "disconnect"])
+        for reply in replies:
+            with self.subTest(reply=reply):
+                _, err, calls = self.s9s(UPGRADE, [INFO, reply], code=2)
+                self.assertIn("Check jobs before retrying", err)
+                self.assertEqual(self.operations(calls), [LOGIN, "getClusterInfo", "createJobInstance"])
+
+    def test_redirect_not_replayed(self):
+        leader = dict(role="leader", hostname="localhost", port=self.server.server_port)
+        redirect = dict(request_status="Redirect", controllers=dict(next=leader))
+        _, err, calls = self.s9s(UPGRADE, [INFO, redirect], code=2)
+        self.assertEqual(self.operations(calls), [LOGIN, "getClusterInfo", "createJobInstance"])
+        self.assertIn("Check jobs before retrying", err)
+
+    def test_poll_failure(self):
+        denied = dict(request_status="AccessDenied", error_string="No access")
+        for option, operation in (("--wait", "getJobInstance"), ("--log", "getJobLog")):
+            with self.subTest(option=option):
+                _, _, calls = self.s9s(UPGRADE + [option], [INFO, CREATED] + [denied] * 5, code=2)
+                self.assertEqual(self.operations(calls), [LOGIN, "getClusterInfo", "createJobInstance"]
+                                 + [operation] * 4 + ["getJobInstance"])
 
     def test_help(self):
         out, err, calls = self.s9s(["--help"])
