@@ -1006,13 +1006,15 @@ UtS9sRpcClient::testKillJobInstance()
 bool
 UtS9sRpcClient::testCloneJobInstance()
 {
-    //S9sOptions         *options = S9sOptions::instance();
-    S9sRpcClientTester  client;
-    S9sVariantMap       payload;
-    
-    //options->m_options["cluster_id"] = 42;
-    //options->m_options["limit"] = 10;
-    //options->m_options["offset"] = 100;
+    S9sRpcClientTester client;
+    S9sVariantMap      payload, reply, job, spec;
+    spec["command"]        = "backup";
+    spec["job_data"]       = S9sVariantMap();
+    job["job_id"]          = 142;
+    job["job_spec"]        = spec;
+    reply["request_status"] = "Ok";
+    reply["job"]            = job;
+    client.setReplyFor("getJobInstance", reply);
     S9S_VERIFY(client.cloneJobInstance(142));
     
     payload = client.lastPayload();

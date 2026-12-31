@@ -78,7 +78,7 @@ class Rpc(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
 
-class SnapshotRepository(unittest.TestCase):
+class Loopback(unittest.TestCase):
     maxDiff = None
 
     @classmethod
@@ -91,7 +91,7 @@ class SnapshotRepository(unittest.TestCase):
         cls.addClassCleanup(server.server_close)
         cls.addClassCleanup(server.shutdown)
 
-    def s9s(self, args, answers=(), code=0, environment=()):
+    def s9s(self, args, answers=(), code=0, environment=(), mode='backup'):
         """Returns stdout, stderr and the body of every request, the login included."""
         self.server.calls, self.server.answers = [], list(answers)
         library = str(ROOT / "libs9s") + os.pathsep + os.environ.get("LD_LIBRARY_PATH", "")
@@ -104,7 +104,7 @@ class SnapshotRepository(unittest.TestCase):
         env.update(environment)
         # A None value removes the variable.
         env = {key: value for key, value in env.items() if value is not None}
-        argv = [BINARY, "backup", f"--controller=http://127.0.0.1:{self.server.server_port}",
+        argv = [BINARY, mode, f"--controller=http://127.0.0.1:{self.server.server_port}",
                 "--cmon-user=admin", "--password=fixture", *args]
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=20, env=env)
         self.assertEqual(proc.returncode, code, (proc.stdout, proc.stderr))
@@ -122,6 +122,8 @@ class SnapshotRepository(unittest.TestCase):
         return {"S9S_IGNORE_CONFIG": None, "S9S_USER_CONFIG": str(path),
                 "S9S_SYSTEM_CONFIG": str(Path(self.home) / "no-system.conf")}
 
+
+class SnapshotRepository(Loopback):
     def assertRefusedBeforeLogin(self, args, message, environment=()):
         """Refused by the client: exit 6, the reason once on stderr, nothing on
         stdout (no earlier reply printed as the result) and no request at all."""

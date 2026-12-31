@@ -76,6 +76,7 @@ fi
 # The snapshot repository fixture is a plain HTTP controller on loopback.
 if command -v python3 >/dev/null; then
     (cd "$(dirname "$0")/.." && python3 tests/ut_snapshot_repository_cli.py -v) || exit 1
+    (cd "$(dirname "$0")/.." && python3 tests/ut_upgrade_backup_cli.py -v) || exit 1
 elif [ -n "$CI" ]; then
     echo "Snapshot repository CLI tests require Python 3." >&2
     exit 1
