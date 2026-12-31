@@ -1025,6 +1025,38 @@ UtS9sRpcClient::testCloneJobInstance()
     S9S_COMPARE(payload["operation"].toString(), "cloneJobInstance");
     S9S_COMPARE(payload["job_id"].toInt(), 142);
 
+    // Library callers need not have parsed the CLI --clone option.
+    S9S_VERIFY(!S9sOptions::instance()->isCloneRequested());
+    int port = 0;
+    int fd   = listenOnFreePort(port);
+    S9S_VERIFY(fd >= 0);
+    pid_t child = fork();
+    if (child == 0)
+    {
+        alarm(5);
+        int conn = accept(fd, nullptr, nullptr);
+        close(fd);
+        char       buffer[4096];
+        const char response[]
+                = "HTTP/1.0 200 OK\r\n\r\n"
+                  R"({"request_status":"Ok","job":{"job_id":142,"job_spec":{"command":"backup","job_data":{"elastic\u005fupgrade_backup":true}}}})";
+        if (conn < 0 || read(conn, buffer, sizeof(buffer)) <= 0
+            || write(conn, response, sizeof(response) - 1)
+                    != sizeof(response) - 1)
+            _exit(1);
+        close(conn);
+        _exit(0);
+    }
+    close(fd);
+    S9S_VERIFY(child > 0);
+    S9sRpcClient direct("127.0.0.1", port, "", false);
+    const bool   cloned = direct.cloneJobInstance(142);
+    int          status = 0;
+    S9S_VERIFY(waitpid(child, &status, 0) == child);
+    S9S_VERIFY(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    S9S_VERIFY(!cloned);
+    S9S_VERIFY(direct.errorString().contains("Cannot clone an upgrade backup"));
+
     return true;
 }
 

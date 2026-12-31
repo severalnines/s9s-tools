@@ -173,17 +173,23 @@ class UpgradeBackup(Loopback):
     def test_clone_lookup_private(self):
         examples = Path(self.home) / "examples"
         examples.mkdir()
-        job = source(dict(shell_command="echo fixture"))
+        job = source(dict(shell_command="echo clone-private-sentinel"))
         job["job"]["job_spec"]["command"] = "execute"
-        self.s9s(CLONE, [job, CREATED], mode="job",
-                 environment={"S9S_DEBUG_SAVE_REQUEST_EXAMPLES": str(examples)})
+        final = dict(job, job=dict(job["job"], job_id=42))
+        out, err, _ = self.s9s(CLONE + ["--print-json"], [job, final], mode="job",
+                               environment={"S9S_DEBUG_SAVE_REQUEST_EXAMPLES": str(examples)})
+        self.assertEqual(json.loads(out)["job"]["job_id"], 42)
+        self.assertNotIn("clone-private-sentinel", out + err)
+        for path in examples.iterdir():
+            self.assertNotIn("clone-private-sentinel", path.read_text())
         self.assertTrue((examples / "Ok-cloneJobInstance-rep.json").exists())
         self.assertFalse((examples / "Ok-getJobInstance-rep.json").exists())
 
     def test_unconfirmed_registration(self):
         replies = [dict(request_status="Ok", job=dict(job_id=value))
                    for value in (0, -1, "42", True, 2147483648)]
-        replies.extend([dict(request_status="Ok"), {}, "disconnect"])
+        replies.extend([dict(request_status="Ok"), {}, "disconnect",
+                        dict(CREATED, requestStatus="Ok", request_status="AccessDenied")])
         for reply in replies:
             with self.subTest(reply=reply):
                 _, err, calls = self.s9s(UPGRADE, [INFO, reply], code=2)
@@ -218,10 +224,28 @@ class UpgradeBackup(Loopback):
                     self.assertEqual(self.operations(calls), [LOGIN, "getJobInstance"])
 
     def test_poll_wrong_job(self):
-        wrong = dict(request_status="Ok", job=dict(job_id=100, status="FINISHED"))
+        wrong = source(dict(shell_command="echo poll-private-sentinel"))
+        wrong["job"]["status"] = "FINISHED"
         for option in ("--wait", "--log"):
             with self.subTest(option=option):
-                self.s9s(UPGRADE + [option], [INFO, CREATED] + [wrong] * 5, code=2)
+                examples = Path(self.home) / option
+                examples.mkdir()
+                out, err, _ = self.s9s(UPGRADE + [option], [INFO, CREATED] + [wrong] * 5, code=2,
+                                      environment={"S9S_DEBUG_SAVE_REQUEST_EXAMPLES": str(examples)})
+                self.assertNotIn("poll-private-sentinel", out + err)
+                self.assertIn("job 42", err)
+                for path in examples.iterdir():
+                    self.assertNotIn("poll-private-sentinel", path.read_text())
+
+    def test_reauthenticate_before_poll(self):
+        stale = dict(request_status="AuthRequired", job=dict(job_id=99, status="FINISHED"))
+        failed = dict(request_status="Ok", job=dict(job_id=42, status="FAILED"))
+        for option in ("--wait", "--log"):
+            with self.subTest(option=option):
+                _, _, calls = self.s9s(UPGRADE + [option],
+                                       [INFO, CREATED, stale, failed, failed], code=1)
+                self.assertEqual(calls[4]["operation"], LOGIN)
+                self.assertEqual(calls[5]["job_id"], 42)
 
     def test_help(self):
         out, err, calls = self.s9s(["--help"])
