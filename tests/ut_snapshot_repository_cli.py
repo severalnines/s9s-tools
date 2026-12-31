@@ -71,7 +71,8 @@ class Rpc(BaseHTTPRequestHandler):
         if data == DISCONNECT:
             self.close_connection = True
             return
-        raw = json.dumps(dict(data, request_id=body.get("request_id"))).encode()
+        raw = data if isinstance(data, bytes) else json.dumps(
+            dict(data, request_id=body.get("request_id"))).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()

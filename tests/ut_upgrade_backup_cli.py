@@ -205,6 +205,24 @@ class UpgradeBackup(Loopback):
                 self.assertEqual(self.operations(calls), [LOGIN, "getClusterInfo", "createJobInstance"]
                                  + [operation] * 4 + ["getJobInstance"])
 
+    def test_clone_ambiguous_or_escaped_keys(self):
+        for fields in (r'"elastic\u005fupgrade_backup":true',
+                       '"elastic_upgrade_backup":true,"elastic_upgrade_backup":false'):
+            spec = '{"command":"backup","job_data":{' + fields + '}}'
+            envelope = source({})
+            envelope["job"]["job_spec"] = spec
+            raw = json.dumps(source({})).replace('"job_data": {}', '"job_data": {' + fields + '}')
+            for answer in (envelope, raw.encode()):
+                with self.subTest(answer=answer):
+                    _, _, calls = self.s9s(CLONE, [answer], code=2, mode="job")
+                    self.assertEqual(self.operations(calls), [LOGIN, "getJobInstance"])
+
+    def test_poll_wrong_job(self):
+        wrong = dict(request_status="Ok", job=dict(job_id=100, status="FINISHED"))
+        for option in ("--wait", "--log"):
+            with self.subTest(option=option):
+                self.s9s(UPGRADE + [option], [INFO, CREATED] + [wrong] * 5, code=2)
+
     def test_help(self):
         out, err, calls = self.s9s(["--help"])
         self.assertEqual(calls, [])
