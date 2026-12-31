@@ -586,6 +586,8 @@ class S9sRpcClient
         };
 
         bool              checkElasticUpgradeCluster(int clusterId);
+        static bool parseJobObject(const S9sString &json, S9sVariantMap &out);
+        bool        submitElasticUpgradeJob(S9sVariantMap &request);
         ShardClusterCheck checkShardCluster(const S9sString &option);
 
         bool openBaoServiceJob(

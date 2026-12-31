@@ -13648,9 +13648,9 @@ S9sOptions::upgradeBackupError()
         return "--elastic-upgrade-backup requires --create and no extra "
                "arguments.";
 
-    if (hasClusterIdOption() == hasClusterNameOption()
+    if (hasClusterIdArgument() == hasClusterNameOption()
         || (hasClusterNameOption() && clusterName().trim().empty())
-        || (hasClusterIdOption() && clusterId() < 1)
+        || (hasClusterIdArgument() && clusterId() < 1)
         || (hasClusterIdArgument()
             && S9sVariant(clusterId()).toString()
                     != getString("cluster_id_argument")))
