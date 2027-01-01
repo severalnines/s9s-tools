@@ -8,7 +8,7 @@ from ut_snapshot_repository_cli import LOGIN, Loopback, without
 
 FLAG = "--elastic-upgrade-backup"
 METHOD = "elasticsearch-snapshot"
-CREATE = ["--create", "--cluster-id=1", "--nodes=os1:9200", "--backup-method=" + METHOD,
+CREATE = ["--create", "--cluster-id=1", "--nodes=os1:9200",
           "--snapshot-repository=my_s3_repo"]
 UPGRADE = CREATE + [FLAG]
 CLUSTER = dict(cluster_id=1, cluster_name="search", cluster_type="ELASTIC",
@@ -40,7 +40,7 @@ class UpgradeBackup(Loopback):
         self.assertEqual(spec["command"], "backup")
         data = spec["job_data"]
         self.assertIs(data["elastic_upgrade_backup"], True)
-        self.assertEqual(data["backup_method"], METHOD)
+        self.assertNotIn("backup_method", data)
         self.assertEqual(data["hostname"], "os1")
         self.assertEqual(data["port"], 9200)
         self.assertEqual(data["snapshot_repository"], "my_s3_repo")
@@ -49,7 +49,7 @@ class UpgradeBackup(Loopback):
         self.assertIn(WARNING, err)
 
     def test_name_binds_id_and_json_is_clean(self):
-        args = without(without(UPGRADE, "--cluster-id"), "--backup-method")
+        args = without(UPGRADE, "--cluster-id") + ["--backup-method=" + METHOD]
         out, err, calls = self.s9s(args + ["--cluster-name=search", "--print-json"],
                                    [INFO, CREATED], environment=self.configured(99))
         self.assertEqual(json.loads(out)["job"]["job_id"], 42)
@@ -58,14 +58,18 @@ class UpgradeBackup(Loopback):
         self.assertNotIn("cluster_id", calls[1])
         self.assertEqual(calls[2]["cluster_id"], 1)
         self.assertNotIn("cluster_name", calls[2])
-        self.assertEqual(calls[2]["job"]["job_spec"]["job_data"]["backup_method"], METHOD)
+        data = calls[2]["job"]["job_spec"]["job_data"]
+        self.assertIs(data["elastic_upgrade_backup"], True)
+        self.assertNotIn("backup_method", data)
 
     def test_no_config_opt_in_or_extra_read(self):
         env = self.configured(1)
         Path(env["S9S_USER_CONFIG"]).write_text("[global]\nelastic_upgrade_backup = true\n")
         _, err, calls = self.s9s(CREATE, [CREATED], environment=env)
         self.assertEqual(self.operations(calls), [LOGIN, "createJobInstance"])
-        self.assertNotIn("elastic_upgrade_backup", calls[1]["job"]["job_spec"]["job_data"])
+        data = calls[1]["job"]["job_spec"]["job_data"]
+        self.assertNotIn("elastic_upgrade_backup", data)
+        self.assertNotIn("backup_method", data)
         self.assertNotIn(WARNING, err)
 
     def test_rejects_unverified_target(self):
@@ -111,7 +115,7 @@ class UpgradeBackup(Loopback):
                         "recurrence = daily", "include_schemas = logs", "elastic_exclude_security = true"):
             with self.subTest(setting=setting):
                 Path(env["S9S_USER_CONFIG"]).write_text("[global]\n" + setting + "\n")
-                _, err, calls = self.s9s(without(UPGRADE, "--backup-method"), code=2,
+                _, err, calls = self.s9s(UPGRADE, code=2,
                                          environment=env)
                 self.assertEqual(self.operations(calls), [LOGIN])
                 self.assertIn(FLAG, err)
