@@ -54,8 +54,23 @@
 #   * The key is an ENVIRONMENT secret of `pr-auto-review`, whose deployment branches are limited to
 #     the protected base branches (not an org/repo secret): a workflow pushed on any other branch
 #     (on: push, workflow_dispatch from a branch, ...) cannot read it.
-#   * The App token never reaches child processes: npm / the Copilot CLI run with an allowlisted
-#     environment (no INPUT_* variables).
+#   * Two jobs, so the key never shares a job with third-party code (CLUS-9868). The private key is
+#     handed to the runner of the job that mints the token, and anything running in that job could
+#     read it:
+#       - `evaluate` has NO key and no environment: it gates the PR, collects the evidence and runs the
+#         Copilot CLI (npm) with the read-only GITHUB_TOKEN, and only OUTPUTS the actions it wants
+#         (approve PR n at head sha, set the status comment of PR n). It never writes to GitHub.
+#       - `apply` holds the key: two pinned steps only (mint the token, run an inline script), no
+#         checkout, no npm, no child processes. It re-checks every action against the live PR (the
+#         event's PR, or an open cherry-pick PR in a sweep; head sha unchanged; label or cherry-pick
+#         for approvals) before writing, so a compromised `evaluate` job cannot steer it anywhere else.
+#   * Child processes of `evaluate` (npm / the Copilot CLI) run with an allowlisted environment (no
+#     INPUT_* variables). The Copilot CLI is installed job-locally under $RUNNER_TEMP (wiped after
+#     every job), never globally on the runner.
+#   * Runners: both jobs run on the self-hosted `cc-light` runners, not GitHub-hosted (decision
+#     2026-12-18, CLUS-9757). Accepted risk: `cc-light` hosts are shared and persistent, and other
+#     workflows run code there (some with sudo), so the App key of `apply` lands on a shared host.
+#     Do not add steps to `apply`; prefer a dedicated/ephemeral runner label if one is provisioned.
 #   * Evidence is read when the PR is evaluated; an approval at a head commit stands until a new
 #     commit is pushed (editing or deleting evidence afterwards does not dismiss it).
 #
@@ -63,7 +78,7 @@
 # Requires: GitHub App s9s-cc-review-app installed on the repo, variable CC_REVIEW_APP_CLIENT_ID,
 #           environment `pr-auto-review` (deployment branches: the protected base branches) holding
 #           the secret CC_REVIEW_APP_KEY (CLUS-9868), and Copilot enabled for
-#           the org (copilot-requests: write, centralized billing). Each run mints a 1-hour installation
+#           the org (copilot-requests: write, centralized billing). The `apply` job mints a 1-hour installation
 #           token narrowed to the current repo with Pull requests RW, Issues RW and Contents R;
 #           approvals and status comments are by s9s-cc-review-app[bot].
 #           The bot login is `<app-slug>[bot]` (an installation token cannot call GET /user).
@@ -119,7 +134,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  auto-review:
+  # ---------------------------------------------------------------------------------------------
+  # evaluate: NO key, no environment, read-only GITHUB_TOKEN. Decides; never writes to GitHub.
+  # ---------------------------------------------------------------------------------------------
+  evaluate:
     # Cheap event filter; the scripts re-check the live PR state anyway.
     if: >-
       github.event_name == 'workflow_dispatch' ||
@@ -137,42 +155,38 @@ jobs:
         (contains(github.event.comment.body, '-- proof --') ||
          contains(github.event.comment.body, '-- blast radius --') ||
          contains(github.event.comment.body, '#issuecomment-')))
-    runs-on: ubuntu-latest
+    # Self-hosted (CLUS-9757, 2026-12-18): see "Runners" above.
+    runs-on: cc-light
     timeout-minutes: 20
-    # Holds CC_REVIEW_APP_KEY; deployable only from the protected base branches (Security model).
-    environment: pr-auto-review
+    # No environment and no secrets here: this job runs third-party code (npm, the Copilot CLI).
     env:
       PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
       MODE_OVERRIDE: ${{ inputs.mode || 'detect' }}
       DRY_RUN: ${{ inputs.dry_run || 'false' }}
       MODEL: ${{ vars.AUTO_REVIEW_MODEL || 'gpt-5.6-sol' }}
+    outputs:
+      actions: ${{ steps.evaluate.outputs.actions }}
     steps:
       # ---------------------------------------------------------------------------------------
-      # Mint a short-lived s9s-cc-review-app installation token for this repository only.
+      # Gate on the live PR state, decide forward-ports (path c) and infra/test repos, collect
+      # the evidence (PR description + comments, following links), have the LLM judge it, and
+      # output the approvals / status comments for the `apply` job.
       # ---------------------------------------------------------------------------------------
-      - name: Mint s9s-cc-review-app token
-        id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      # Self-hosted runners do not guarantee node/npm: provide them (needed only for the Copilot CLI).
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          client-id: ${{ vars.CC_REVIEW_APP_CLIENT_ID }}
-          private-key: ${{ secrets.CC_REVIEW_APP_KEY }}
-          permission-pull-requests: write
-          permission-issues: write
-          permission-contents: read
+          node-version: 22
 
-      # ---------------------------------------------------------------------------------------
-      # Gate on the live PR state, approve forward-ports (path c) and infra/test repos, collect
-      # the evidence (PR description + comments, following links), have the LLM judge it, approve
-      # or report.
-      # ---------------------------------------------------------------------------------------
-      - name: Auto-review
+      - name: Evaluate
+        id: evaluate
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           # Lets the Copilot CLI authenticate with GITHUB_TOKEN (org centralized Copilot billing).
           COPILOT_GITHUB_TOKEN: ${{ github.token }}
-          BOT_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
+          # The App's login, to recognise its own approvals and status comments (no App token here).
+          BOT_LOGIN: s9s-cc-review-app[bot]
         with:
-          github-token: ${{ steps.app-token.outputs.token }}
           script: |
             const { execFileSync } = require('child_process');
             // Infra / test repositories: approval is automatic (CLUS-9757).
@@ -325,23 +339,28 @@ jobs:
                 '<<<PROOF COMMENTS', block(ev.proofOk), 'PROOF COMMENTS>>>',
               ].join('\n').slice(0, 100000);
             }
-            // Child processes get an allowlisted environment: never the App token (github-script
+            // Child processes get an allowlisted environment: never the job's token (github-script
             // exposes it as INPUT_GITHUB-TOKEN) or any other INPUT_* / runner variable.
             const childEnv = extra => {
               const e = {};
               for (const k of ['PATH', 'HOME', 'LANG', 'TMPDIR', 'RUNNER_TEMP']) if (process.env[k]) e[k] = process.env[k];
               return Object.assign(e, extra);
             };
+            // Installed job-locally (self-hosted runners are shared and persistent: no global install,
+            // nothing left behind -- $RUNNER_TEMP is wiped after every job).
+            const COPILOT_PREFIX = `${process.env.RUNNER_TEMP}/copilot-cli`;
+            const COPILOT_BIN = `${COPILOT_PREFIX}/node_modules/.bin/copilot`;
             let copilotReady = false;
             function evaluate(prompt) {
               if (!copilotReady) {
-                execFileSync('npm', ['install', '-g', '--silent', `@github/copilot@${COPILOT_VERSION}`],
-                  { stdio: 'inherit', env: childEnv({}) });
+                execFileSync('npm', ['install', '--prefix', COPILOT_PREFIX, '--no-audit', '--no-fund', '--silent',
+                  `@github/copilot@${COPILOT_VERSION}`],
+                  { stdio: 'inherit', env: childEnv({ npm_config_cache: `${COPILOT_PREFIX}/.npm-cache` }) });
                 copilotReady = true;
               }
               let out = '';
               try {
-                out = execFileSync('copilot', ['-p', prompt, '--model', model, '--no-ask-user', '--disable-builtin-mcps',
+                out = execFileSync(COPILOT_BIN, ['-p', prompt, '--model', model, '--no-ask-user', '--disable-builtin-mcps',
                   '--deny-tool', 'shell', '--deny-tool', 'write'],
                   { encoding: 'utf8', maxBuffer: 16 << 20, timeout: 300000, stdio: ['ignore', 'pipe', 'pipe'],
                     env: childEnv({ COPILOT_GITHUB_TOKEN: process.env.COPILOT_GITHUB_TOKEN || '' }) });
@@ -486,23 +505,37 @@ jobs:
               return deny('The cherry-pick chain is longer than 15 hops; not evaluated.');
             }
 
+            // This job holds no write token: approvals and status comments are OUTPUT as actions and
+            // written by the `apply` job, which holds the App key and re-checks each one.
+            const actions = [];
             async function upsertStatusFor(n, body, comments = null) {
               const full = `${STATUS_MARK}\n${body}`;
               const cs = comments || await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: n, per_page: 100 });
-              // Latest status comment by the bot or its legacy login. Only the App's own is edited in
-              // place; after a legacy one the App posts a new comment (it cannot edit another user's).
+              // Unchanged status comment (by the bot or its legacy login): no action, no noise on sweeps.
               const prev = cs.filter(c => isBot(c.user?.login) && c.body?.includes(STATUS_MARK)).pop();
-              if (prev && prev.body.trim() === full.trim()) return;  // unchanged: no noise on sweeps
-              if (dryRun) return core.info(`[dry-run] #${n} status comment:\n${full}`);
-              if (prev && prev.user.login === bot) await github.rest.issues.updateComment({ owner, repo, comment_id: prev.id, body: full });
-              else await github.rest.issues.createComment({ owner, repo, issue_number: n, body: full });
+              if (prev && prev.body.trim() === full.trim()) return;
+              actions.push({ kind: 'status', n, body });
             }
             // The review carries only the verdict heading; the full report goes in the status comment.
             const approve = async (n, sha, statusBody) => {
-              const body = approvalReviewBody(statusBody);
-              if (dryRun) return core.info(`[dry-run] #${n} APPROVE:\n${body}`);
-              await github.rest.pulls.createReview({ owner, repo, pull_number: n, commit_id: sha, event: 'APPROVE', body });
+              actions.push({ kind: 'approve', n, sha, body: approvalReviewBody(statusBody) });
             };
+            // Job outputs reach `apply` through an environment variable (Linux caps one at 128 KiB): if
+            // a sweep produced more, whole PRs are dropped from the end and redone on the next sweep.
+            const MAX_ACTIONS_JSON = 100000;
+            function emitActions() {
+              if (dryRun) {
+                for (const a of actions) core.info(`[dry-run] #${a.n} ${a.kind === 'approve' ? `APPROVE at ${a.sha}` : 'status comment'}:\n${a.body}`);
+                return core.setOutput('actions', '[]');
+              }
+              let out = actions;
+              while (out.length && JSON.stringify(out).length > MAX_ACTIONS_JSON) {
+                const last = out[out.length - 1].n;
+                core.warning(`#${last}: actions dropped (output too large), left for the next sweep`);
+                out = out.filter(a => a.n !== last);
+              }
+              core.setOutput('actions', JSON.stringify(out));
+            }
             async function handleForwardPort(p, sweep) {
               const revs = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: p.number, per_page: 100 });
               if (ownApprovalAt(revs, p.head.sha)) {
@@ -521,6 +554,9 @@ jobs:
               await upsertStatusFor(p.number, res.body, cs);
             }
 
+            // Every exit below (including an exception part-way through a sweep) outputs what was
+            // decided so far; each action stands on its own.
+            try {
             // Sweep: a cherry-pick workflow run completed, or a PR was merged (may unblock waiting
             // forward-ports or create new ones further down the chain).
             if (context.eventName === 'workflow_run' ||
@@ -600,3 +636,119 @@ jobs:
             }
             await upsertStatusFor(prNumber, `### ❌ PR Auto-Review: not approved\n\n${report}\n\n${humanPath}`, ev.comments);
             core.notice('Not approved: evidence judged insufficient');
+            } finally {
+              emitActions();
+            }
+
+  # ---------------------------------------------------------------------------------------------
+  # apply: holds CC_REVIEW_APP_KEY. Only two pinned first-party steps run here -- no checkout, no
+  # npm, no child processes -- so no third-party code ever shares a job with the key (CLUS-9868).
+  # ---------------------------------------------------------------------------------------------
+  apply:
+    needs: evaluate
+    if: ${{ !cancelled() && needs.evaluate.outputs.actions != '' && needs.evaluate.outputs.actions != '[]' }}
+    # Self-hosted (CLUS-9757, 2026-12-18): see "Runners" above -- accepted risk, keep this job to
+    # its two pinned steps.
+    runs-on: cc-light
+    timeout-minutes: 5
+    # Holds CC_REVIEW_APP_KEY; deployable only from the protected base branches (Security model).
+    environment: pr-auto-review
+    # GITHUB_TOKEN is not used here: every call goes with the App token.
+    permissions: {}
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+      # Read with JSON.parse, never interpolated into the script.
+      ACTIONS_JSON: ${{ needs.evaluate.outputs.actions }}
+    steps:
+      # Mint a short-lived s9s-cc-review-app installation token for this repository only.
+      - name: Mint s9s-cc-review-app token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CC_REVIEW_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CC_REVIEW_APP_KEY }}
+          permission-pull-requests: write
+          permission-issues: write
+          permission-contents: read
+
+      # Re-check each action of `evaluate` against the live PR, then approve / set the status comment.
+      - name: Apply
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          BOT_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const LABEL = 'auto-review';
+            const STATUS_MARK = '<!-- pr-auto-review:status -->';
+            const APPROVED_HEADING = '### ✅ PR Auto-Review: approved';
+            const LEGACY_BOTS = ['service-account-teamcity'];
+            const CP_BOT = 'github-actions[bot]';
+            const MAX_ACTIONS = 100;
+            const MAX_BODY = 60000;
+            const { owner, repo } = context.repo;
+            const bot = process.env.BOT_LOGIN;
+            if (!/^[a-z0-9-]+\[bot\]$/i.test(bot || '')) throw new Error(`bad BOT_LOGIN '${bot}'`);
+            const isBot = login => login === bot || LEGACY_BOTS.includes(login);
+            const prNumber = Number(process.env.PR_NUMBER);
+            // Same rules as `evaluate`: a sweep may touch open cherry-pick PRs only; any other run only
+            // the PR of its event.
+            const sweep = context.eventName === 'workflow_run' ||
+              (context.eventName === 'pull_request_target' && context.payload.action === 'closed');
+            const cpParent = p => {
+              if (p.user?.login !== CP_BOT) return null;
+              const m = p.head.ref.match(/^cherrypick-pr(\d+)-to-/) || p.head.ref.match(/(?:^|-)patch-(\d+)-to-/);
+              return m ? Number(m[1]) : null;
+            };
+
+            let actions;
+            try { actions = JSON.parse(process.env.ACTIONS_JSON || '[]'); }
+            catch (e) { throw new Error(`the evaluate job's output is not JSON: ${e.message}`); }
+            if (!Array.isArray(actions) || actions.length > MAX_ACTIONS) throw new Error('the evaluate job output is not a list of at most 100 actions');
+
+            const prs = new Map();
+            const getPr = async n => {
+              if (!prs.has(n)) prs.set(n, (await github.rest.pulls.get({ owner, repo, pull_number: n })).data);
+              return prs.get(n);
+            };
+            // Why an action must not be applied, or null when it may.
+            async function reject(a) {
+              if (!a || !['approve', 'status'].includes(a.kind)) return 'unknown action';
+              if (!Number.isInteger(a.n) || a.n <= 0) return 'bad PR number';
+              if (typeof a.body !== 'string' || !a.body.trim() || a.body.length > MAX_BODY) return 'bad body';
+              if (!sweep && a.n !== prNumber) return `this run is for #${prNumber} only`;
+              const p = await getPr(a.n);
+              if (sweep && cpParent(p) === null) return 'a sweep may only touch cherry-pick PRs';
+              // stale: the PR changed between the two jobs -- skipped, not a failure.
+              if (p.state !== 'open' || p.draft) return 'stale: PR is no longer open and ready for review';
+              if (a.kind === 'status') return a.body.startsWith('### ') ? null : 'not a status report';
+              if (!a.body.startsWith(APPROVED_HEADING)) return 'not an approval report';
+              if (a.sha !== p.head.sha) return `stale: head moved (${String(a.sha).slice(0, 10)} -> ${p.head.sha.slice(0, 10)})`;
+              if (isBot(p.user?.login)) return 'PR opened by the bot';
+              if (cpParent(p) === null && !p.labels.some(l => l.name.toLowerCase() === LABEL)) return `no '${LABEL}' label`;
+              return null;
+            }
+            async function upsertStatus(n, body) {
+              const full = `${STATUS_MARK}\n${body}`;
+              const cs = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: n, per_page: 100 });
+              // Latest status comment by the bot or its legacy login. Only the App's own is edited in
+              // place; after a legacy one the App posts a new comment (it cannot edit another user's).
+              const prev = cs.filter(c => isBot(c.user?.login) && c.body?.includes(STATUS_MARK)).pop();
+              if (prev && prev.body.trim() === full.trim()) return;
+              if (prev && prev.user.login === bot) await github.rest.issues.updateComment({ owner, repo, comment_id: prev.id, body: full });
+              else await github.rest.issues.createComment({ owner, repo, issue_number: n, body: full });
+            }
+
+            const rejected = [];
+            for (const a of actions) {
+              const why = await reject(a);
+              if (why?.startsWith('stale: ')) { core.notice(`#${a.n} ${a.kind}: skipped -- ${why.slice(7)}`); continue; }
+              if (why) { rejected.push(a?.n); core.warning(`#${a?.n} ${a?.kind}: rejected -- ${why}`); continue; }
+              if (a.kind === 'approve') {
+                await github.rest.pulls.createReview({ owner, repo, pull_number: a.n, commit_id: a.sha, event: 'APPROVE', body: a.body });
+                core.notice(`#${a.n}: approved at ${a.sha.slice(0, 10)}`);
+              } else {
+                await upsertStatus(a.n, a.body);
+              }
+            }
+            if (rejected.length) core.setFailed(`${rejected.length} action(s) from the evaluate job rejected: ${rejected.join(', ')}`);
