@@ -14104,7 +14104,9 @@ S9sRpcClient::composeBackupJob()
 
     if (options->getBool("elastic_upgrade_backup"))
     {
-        backupMethod                      = "elasticsearch-snapshot";
+        // The controller selects the snapshot method from the cluster.
+        // Its backup record method is not a valid checkBackupJob input.
+        backupMethod.clear();
         jobData["elastic_upgrade_backup"] = true;
     }
 

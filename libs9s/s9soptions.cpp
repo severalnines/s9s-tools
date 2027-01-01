@@ -13666,8 +13666,8 @@ S9sOptions::upgradeBackupError()
          && backupMethod() != "elasticsearch-snapshot")
         || !backupRepo().empty() || cloudOnly() || !cloudProvider().empty()
         || !s3bucket().empty() || deleteAfterUpload())
-        return "--elastic-upgrade-backup requires elasticsearch-snapshot "
-               "without a separate cloud upload.";
+        return "Use --elastic-upgrade-backup without --backup-method, "
+               "--backup-repo or a separate cloud upload.";
 
     for (const char *key : { "schedule", "recurrence", "test_server" })
         if (m_options.contains(key) || !controllerSetting(key).empty())

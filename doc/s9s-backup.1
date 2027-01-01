@@ -40,7 +40,6 @@ s9s backup \\
     --create \\
     --cluster-id=1 \\
     --nodes=os1:9200 \\
-    --backup-method=elasticsearch-snapshot \\
     --snapshot-repository=my_s3_repo \\
     --elastic-upgrade-backup \\
     --wait
@@ -1041,7 +1040,7 @@ printf() function interprets it as one percent sign.
 .B \-\^\-elastic\-upgrade\-backup
 With \fB\-\-create\fP, take an immediate snapshot for an OpenSearch upgrade.
 Specify a cluster ID or name, one node and an existing snapshot repository.
-The method defaults to \fBelasticsearch-snapshot\fP in this mode.
+Omit \fB\-\-backup\-method\fP. The controller selects the snapshot method.
 The controller must report OpenSearch and support for upgrades.
 Omit this switch for an ordinary backup.
 .PP
@@ -1063,7 +1062,7 @@ Cmon controller currently supports the following methods: ndb, mysqldump,
 mariadb-dump, xtrabackupfull, xtrabackupincr, mariabackupfull,
 mariabackupincr, mongodump, percona-backup-mongodb, pgdump, pgdumpall,
 pg_basebackup, pgbackrestfull, pgbackrestincr, pgbackrestdiff,
-clickhouse-native, clickhouse-native-incr, elasticsearch-snapshot.
+clickhouse-native, clickhouse-native-incr.
 
 For ClickHouse clusters, \fIclickhouse-native\fP creates a full backup using
 the native ClickHouse BACKUP SQL command.  \fIclickhouse-native-incr\fP
