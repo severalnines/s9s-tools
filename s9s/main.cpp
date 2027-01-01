@@ -111,6 +111,7 @@ main(int argc, char **argv)
     {
         if (!options->loadConfigFiles()
             && (!options->configFile().empty()
+                || options->getBool("elastic_upgrade_backup")
                 || !options->getString("elastic_upgrade_mode").empty()))
         {
             options->setExitStatus(S9sOptions::BadOptions);

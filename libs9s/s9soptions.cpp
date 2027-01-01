@@ -156,6 +156,7 @@ enum S9sOptionType
     OptionNoPrivileges,
     OptionPitrStopTime,
     OptionClusterDecryptionKey,
+    OptionElasticUpgradeBackup,
     OptionElasticRestoreIndices,
     OptionElasticRestoreRenamePattern,
     OptionElasticRestoreRenameReplacement,
@@ -8895,6 +8896,7 @@ S9sOptions::printHelpBackup()
 {
     printHelpGeneric();
 
+    // clang-format off
     printf(
 "Options for the \"backup\" command:\n"
 "  --create                       Create a new backup.\n"
@@ -9023,7 +9025,7 @@ S9sOptions::printHelpBackup()
 "                             Needs controller 2.5.2 or later.\n"
 "  --safety-copies=N          How many copies kept even when they are old.\n"
 "  --subdirectory=PATTERN     The subdirectory that holds the new backup.\n"
-"  --snapshot-repository=NAME The name of the snapshot repository to be used (only elasticsearch cluster).\n"
+"  --snapshot-repository=NAME Snapshot repository for Elasticsearch or OpenSearch.\n"
 "  --snapshot-repo-type=TYPE  The type of the snapshot repository to create (fs, fs-nfs, s3).\n"
 "  --credential-id=ID         The required cloud credential ID to use on snapshot repository.\n"
 "  --s3-bucket=NAME           The name of the s3 bucket to use on the snapshot repository\n"
@@ -9040,6 +9042,13 @@ S9sOptions::printHelpBackup()
 "  --use-pigz                 Use the pigz program to compress archive.\n"
 "\n"
     );
+    // clang-format on
+    printf("  --elastic-upgrade-backup   With --create, take an immediate "
+           "OpenSearch snapshot.\n"
+           "                             Requires one node and a snapshot "
+           "repository.\n"
+           "                             %s\n",
+           upgradeBackupWarning());
 }
 
 void
@@ -10588,6 +10597,7 @@ S9sOptions::readOptionsBackup(
         char  *argv[])
 {
     int           c;
+    // clang-format off
     struct option long_options[] =
     {
         // Generic Options
@@ -10709,6 +10719,7 @@ S9sOptions::readOptionsBackup(
         { "no-install",       no_argument,       0, OptionNoInstall       },
         { "no-terminate",     no_argument,       0, OptionNoTerminate     },
         { "pitr-stop-time",   required_argument, 0, OptionPitrStopTime    },
+        { "elastic-upgrade-backup", no_argument, 0, OptionElasticUpgradeBackup },
         { "elastic-restore-indices", required_argument, 0, OptionElasticRestoreIndices },
         { "elastic-restore-rename-pattern", required_argument, 0, OptionElasticRestoreRenamePattern },
         { "elastic-restore-rename-replacement", required_argument, 0, OptionElasticRestoreRenameReplacement },
@@ -10726,6 +10737,7 @@ S9sOptions::readOptionsBackup(
         
         { 0, 0, 0, 0 }
     };
+    // clang-format on
 
     optind = 0;
     //opterr = 0;
@@ -11313,6 +11325,17 @@ S9sOptions::readOptionsBackup(
             case OptionPitrStopTime:
                 // --pitr-stop-time="2020-07-14T14:27:04"
                 m_options["pitr_stop_time"] = optarg;
+                break;
+
+            case OptionElasticUpgradeBackup:
+                if (S9sString(argv[optind - 1]) != "--elastic-upgrade-backup")
+                {
+                    m_errorMessage
+                            = "Use the full --elastic-upgrade-backup option.";
+                    m_exitStatus = BadOptions;
+                    return false;
+                }
+                m_options["elastic_upgrade_backup"] = true;
                 break;
 
             case OptionElasticRestoreIndices:
@@ -13608,6 +13631,65 @@ S9sOptions::checkOptionsDbVersions()
     return true;
 }
 
+const char *
+S9sOptions::upgradeBackupWarning()
+{
+    return "OpenSearch upgrade only. Includes hidden indices and omits global "
+           "state. Only .opendistro_security is excluded. Do not use with a "
+           "custom Security index name because its data may be included. "
+           "Export Security separately. Recovery requires vendor-native tools.";
+}
+
+// Called at argument validation and again after configuration is loaded.
+S9sString
+S9sOptions::upgradeBackupError()
+{
+    if (!isCreateRequested() || nExtraArguments() != 0)
+        return "--elastic-upgrade-backup requires --create and no extra "
+               "arguments.";
+
+    if (hasClusterIdArgument() == hasClusterNameOption()
+        || (hasClusterNameOption() && clusterName().trim().empty())
+        || (hasClusterIdArgument() && clusterId() < 1)
+        || (hasClusterIdArgument()
+            && S9sVariant(clusterId()).toString()
+                    != getString("cluster_id_argument")))
+        return "--elastic-upgrade-backup requires one cluster ID or name.";
+
+    if (nodes().size() != 1 || nodes()[0].toNode().hostName().empty()
+        || !hasSnapshotRepositoryNameOption()
+        || snapshotRepositoryName().trim().empty())
+        return "--elastic-upgrade-backup requires one --nodes host and "
+               "--snapshot-repository.";
+
+    if (((m_options.contains("backup_method") || !backupMethod().empty())
+         && backupMethod() != "elasticsearch-snapshot")
+        || !backupRepo().empty() || cloudOnly() || !cloudProvider().empty()
+        || !s3bucket().empty() || deleteAfterUpload())
+        return "Use --elastic-upgrade-backup without --backup-method, "
+               "--backup-repo or a separate cloud upload.";
+
+    for (const char *key : { "schedule", "recurrence", "test_server" })
+        if (m_options.contains(key) || !controllerSetting(key).empty())
+            return "--elastic-upgrade-backup needs an immediate backup "
+                   "without scheduling or restore verification.";
+
+    for (const char *key : { "databases",
+                             "include_tables",
+                             "exclude_tables",
+                             "include_schemas",
+                             "exclude_schemas" })
+        if (!controllerSetting(key).empty())
+            return "--elastic-upgrade-backup requires all open indices.";
+
+    if (controllerSetting("schema_only").toBoolean()
+        || controllerSetting("data_only").toBoolean() || toIndividualFiles()
+        || controllerSetting("elastic_exclude_security").toBoolean())
+        return "--elastic-upgrade-backup cannot be combined with partial "
+               "selection or a separate Security exclusion.";
+
+    return "";
+}
 
 /**
  * \returns True if the command line options seem to be ok.
@@ -13820,6 +13902,16 @@ S9sOptions::checkOptionsBackup()
         m_errorMessage = "One of the main options is mandatory.";
         m_exitStatus = BadOptions;
         return false;
+    }
+
+    if (getBool("elastic_upgrade_backup"))
+    {
+        m_errorMessage = upgradeBackupError();
+        if (!m_errorMessage.empty())
+        {
+            m_exitStatus = BadOptions;
+            return false;
+        }
     }
 
     /*

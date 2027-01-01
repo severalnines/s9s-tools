@@ -1767,6 +1767,55 @@ S9sRpcClient::cloneJobInstance(
     S9sVariantMap  request = composeRequest();
     bool           retval;
 
+    // The clone RPC reuses the saved specification without a fresh opt-in.
+    m_priv->m_cloneLookup = true;
+    const bool fetched    = getJobInstance(jobId);
+    m_priv->m_cloneLookup = false;
+    if (!fetched)
+        return false;
+
+    S9sRpcReply info = reply();
+    if (!info.isOk()
+        && (info.contains("request_status") != info.contains("requestStatus")))
+        return false;
+    auto          job = info["job"].toVariantMap();
+    auto          id  = job["job_id"];
+    S9sVariantMap spec;
+    if (job["job_spec"].isVariantMap())
+        spec = job["job_spec"].toVariantMap();
+    else if (
+            job["job_spec"].isString()
+            && !parseJobObject(job["job_spec"].toString(), spec))
+        spec.clear();
+
+    const auto command   = spec["command"].toString().trim();
+    const auto dataField = spec.valueByPath("job_data");
+    auto       data      = dataField.toVariantMap();
+    if (!info.isOk() || info.contains("jobs")
+        || (info.contains("requestStatus") && info.contains("request_status"))
+        || (info.contains("total")
+            && (!(info["total"].isInt() || info["total"].isULongLong())
+                || info["total"].toULongLong() != 1))
+        || !(id.isInt() || id.isULongLong()) || jobId < 1
+        || id.toULongLong() != static_cast<ulonglong>(jobId)
+        || !spec["command"].isString() || command.empty()
+        || ((command.toLower() == "backup" || spec.contains("job_data"))
+            && !dataField.isVariantMap())
+        || (data.contains("elastic_upgrade_backup")
+            && !data["elastic_upgrade_backup"].isBoolean()))
+    {
+        setError("Cannot verify the source job for cloning.", "InvalidRequest");
+        return false;
+    }
+    if (data["elastic_upgrade_backup"].toBoolean())
+    {
+        setError(
+                "Cannot clone an upgrade backup. Run s9s backup --create "
+                "with --elastic-upgrade-backup to check eligibility again.",
+                "InvalidRequest");
+        return false;
+    }
+
     request["operation"] = "cloneJobInstance";
     request["job_id"]    = jobId;
 
@@ -8896,7 +8945,6 @@ S9sRpcClient::upgradeCluster()
     S9sVariantMap  jobData;
     S9sVariantMap  jobSpec;
     S9sString      uri = "/v2/jobs/";
-    bool           retval;
 
     if (!mode.empty())
     {
@@ -8962,20 +9010,29 @@ S9sRpcClient::upgradeCluster()
     if (mode.empty())
         return executeRequest(uri, request);
 
+    return submitElasticUpgradeJob(request);
+}
+
+bool
+S9sRpcClient::submitElasticUpgradeJob(S9sVariantMap &request)
+{
     // A new leader has not passed capability admission. Never replay a job.
-    retval = executeRequest(uri, request, true, S9s::DenyRedirect);
+    const bool retval
+            = executeRequest("/v2/jobs/", request, true, S9s::DenyRedirect);
     const S9sRpcReply created = reply();
     const auto        id      = created.valueByPath("/job/job_id");
     const bool        validId = (id.isInt() || id.isULongLong())
             && id.toULongLong() > 0 && id.toULongLong() <= INT_MAX;
     if (!retval || created.isRedirect()
-        || (!created.contains("request_status")
-            && !created.contains("requestStatus"))
+        || (created.contains("request_status")
+            == created.contains("requestStatus"))
         || (created.isOk() && !validId))
     {
         S9sString warning
                 = "Unconfirmed createJobInstance result. Check jobs before "
                   "retrying.";
+        if (created.isRedirect())
+            warning += " The leader changed. Recheck upgrade eligibility.";
         if (!retval && !errorString().empty())
             warning += " " + errorString();
         setError(warning, "InvalidRequest");
@@ -10222,12 +10279,57 @@ S9sRpcClient::createBackup()
 {
     S9sOptions     *options      = S9sOptions::instance();
     S9sVariantList  hosts        = options->nodes();
-    S9sString       backupMethod = options->backupMethod();
     S9sVariantMap   request      = composeRequest();
-    S9sVariantMap   job          = composeBackupJob();
-    S9sNode         backupHost;
     S9sString       uri = "/v2/jobs/";
-    bool            retval;
+
+    if (options->getBool("elastic_upgrade_backup"))
+    {
+        const auto error = options->upgradeBackupError();
+        if (!error.empty())
+        {
+            setError(error, "InvalidRequest");
+            return false;
+        }
+
+        const auto name = options->clusterName();
+        const int  selected
+                = name.empty() ? options->clusterId() : S9S_INVALID_CLUSTER_ID;
+        if (!getCluster(name, selected))
+            return false;
+
+        S9sRpcReply info = reply();
+        if (!info.isOk()
+            && (info.contains("request_status")
+                != info.contains("requestStatus")))
+            return false;
+        auto       cluster   = info["cluster"].toVariantMap();
+        const auto id        = cluster["cluster_id"];
+        const auto supported = cluster["elastic_upgrade_supported"];
+        if (!info.isOk() || info.contains("clusters")
+            || (info.contains("requestStatus")
+                && info.contains("request_status"))
+            || !(id.isInt() || id.isULongLong()) || id.toULongLong() < 1
+            || id.toULongLong() > INT_MAX
+            || (name.empty() ? selected != id.toInt()
+                             : !cluster["cluster_name"].isString()
+                                || cluster["cluster_name"].toString() != name)
+            || cluster["cluster_type"].toString() != "ELASTIC"
+            || cluster["vendor"].toString() != "opensearch"
+            || !supported.isBoolean() || !supported.toBoolean())
+        {
+            setError(
+                    "Cannot verify an OpenSearch cluster with controller "
+                    "upgrade support.",
+                    "InvalidRequest");
+            return false;
+        }
+
+        request.erase("cluster_name");
+        request["cluster_id"] = id;
+        fprintf(stderr, "%s\n", S9sOptions::upgradeBackupWarning());
+    }
+
+    S9sVariantMap job = composeBackupJob();
 
     // The cluster must be specified.
     if (!options->hasClusterIdOption() && !options->hasClusterNameOption())
@@ -10255,9 +10357,9 @@ S9sRpcClient::createBackup()
     request["operation"]  = "createJobInstance";
     request["job"]        = job;
 
-    retval = executeRequest(uri, request);
-
-    return retval;
+    if (options->getBool("elastic_upgrade_backup"))
+        return submitElasticUpgradeJob(request);
+    return executeRequest(uri, request);
 }
 
 bool
@@ -13999,7 +14101,15 @@ S9sRpcClient::composeBackupJob()
     S9sVariantMap   jobData      = composeJobData();
     S9sVariantMap   jobCloudData;
     S9sVariantMap   jobSpec;
-   
+
+    if (options->getBool("elastic_upgrade_backup"))
+    {
+        // The controller selects the snapshot method from the cluster.
+        // Its backup record method is not a valid checkBackupJob input.
+        backupMethod.clear();
+        jobData["elastic_upgrade_backup"] = true;
+    }
+
     if (!backupMethod.empty())
     {
         title.sprintf("Create %s Backup", STR(backupMethod));
@@ -14765,8 +14875,9 @@ S9sRpcClient::doExecuteRequest(
     size_t       payloadSize = 0;
     bool         isJSonStream = false;
 
-    const bool authentication
-            = uri.startsWith("/v2/auth")
+    // Saved job specifications can contain credentials in arbitrary fields.
+    const bool cloneLookup    = m_priv->m_cloneLookup;
+    const bool authentication = uri.startsWith("/v2/auth") || cloneLookup
             || request.contains("content") || sensitivePayload(payload);
     PRINT_LOG("Sending request to '%s'.", STR(uri));
     PRINT_VERBOSE("Preparing to send request.");
@@ -14987,7 +15098,19 @@ S9sRpcClient::doExecuteRequest(
     }
 
     replyReceived = S9sDateTime::currentDateTime();
-    if (!m_priv->m_reply.parse(STR(m_priv->m_jsonReply)))
+    const auto operation   = request.valueByPath("operation").toString();
+    const bool privatePoll = (options->isCloneRequested()
+                              || options->getBool("elastic_upgrade_backup"))
+            && (operation == "getJobInstance" || operation == "getJobLog");
+    const bool strict = cloneLookup || privatePoll
+            || operation == "cloneJobInstance"
+            || (options->getBool("elastic_upgrade_backup")
+                && (operation == "getClusterInfo"
+                    || operation == "createJobInstance"));
+    const bool parsed = strict
+            ? parseJobObject(m_priv->m_jsonReply, m_priv->m_reply)
+            : m_priv->m_reply.parse(STR(m_priv->m_jsonReply));
+    if (!parsed)
     {
         m_priv->m_errorString.sprintf("Error parsing JSON reply.");
         options->setExitStatus(S9sOptions::ConnectionError);
@@ -15000,6 +15123,18 @@ S9sRpcClient::doExecuteRequest(
 
         if (m_priv->m_reply.requestStatus() == S9sRpcReply::AuthRequired)
             m_priv->m_authenticated = false;
+    }
+
+    // Only the private lookup needs the specification. Keep it out of
+    // diagnostic files and JSON output, including the final clone reply.
+    const bool hideSpec = cloneLookup
+            ? !m_priv->m_reply.isOk()
+            : privatePoll || operation == "cloneJobInstance";
+    if (hideSpec && m_priv->m_reply.contains("job"))
+    {
+        auto job = m_priv->m_reply["job"].toVariantMap();
+        job.erase("job_spec");
+        m_priv->m_reply["job"] = job;
     }
 
     // The parser can preserve Unicode escapes in keys. Omit ambiguous bodies.

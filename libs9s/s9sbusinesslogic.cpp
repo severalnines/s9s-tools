@@ -2782,6 +2782,26 @@ S9sBusinessLogic::jobRegistered(
     }
 }
 
+static bool
+validJobPoll(const S9sRpcReply &reply, int jobId)
+{
+    if (!reply.isOk())
+        return false;
+    if (!S9sOptions::instance()->getBool("elastic_upgrade_backup"))
+        return true;
+
+    const auto id     = reply.valueByPath("/job/job_id");
+    const auto status = reply.valueByPath("/job/status");
+    if ((reply.contains("request_status") != reply.contains("requestStatus"))
+        && (id.isInt() || id.isULongLong())
+        && id.toULongLong() == static_cast<ulonglong>(jobId)
+        && status.isString() && !status.toString().empty())
+        return true;
+
+    PRINT_ERROR("Cannot verify upgrade backup job %d while polling.", jobId);
+    return false;
+}
+
 /**
  * \param jobId The ID of the job to monitor with a progress bar.
  * \param client The client for the communication.
@@ -2819,7 +2839,7 @@ S9sBusinessLogic::waitForJobWithProgress(
         if (success)
         {
             reply     = client.reply();
-            success   = reply.isOk();
+            success   = validJobPoll(reply, jobId);
 
             if (reply.isAuthRequired())
             {
@@ -2828,6 +2848,8 @@ S9sBusinessLogic::waitForJobWithProgress(
 
                 success = client.authenticate();
                 ++nAuthentications;
+                if (success && options->getBool("elastic_upgrade_backup"))
+                    continue;
             } else {
                 nAuthentications = 0;
             }
@@ -2838,7 +2860,8 @@ S9sBusinessLogic::waitForJobWithProgress(
             nFailures = 0;
         } else {
             PRINT_ERROR("%s", STR(reply.errorString()));
-            reply.printJsonFormat();
+            if (!options->getBool("elastic_upgrade_backup"))
+                reply.printJsonFormat();
             ++nFailures;
             if (nFailures > 3)
                 break;
@@ -2924,7 +2947,8 @@ end_of_loop:
     if (syntaxHighlight)
         printf("\033[?25h");
 
-    if (!options->getString("elastic_upgrade_mode").empty()
+    if ((!options->getString("elastic_upgrade_mode").empty()
+         || options->getBool("elastic_upgrade_backup"))
         && (nFailures > 3 || nAuthentications > 3))
         options->setExitStatus(S9sOptions::Failed);
 
@@ -2964,7 +2988,7 @@ S9sBusinessLogic::waitForJobWithLog(
         if (success)
         {
             reply     = client.reply();
-            success   = reply.isOk();
+            success   = validJobPoll(reply, jobId);
 
             if (reply.isAuthRequired())
             {
@@ -2973,6 +2997,8 @@ S9sBusinessLogic::waitForJobWithLog(
 
                 success = client.authenticate();
                 ++nAuthentications;
+                if (success && options->getBool("elastic_upgrade_backup"))
+                    continue;
             } else {
                 nAuthentications = 0;
             }
@@ -3044,7 +3070,8 @@ S9sBusinessLogic::waitForJobWithLog(
         sleep(1);
     }
 
-    if (!options->getString("elastic_upgrade_mode").empty()
+    if ((!options->getString("elastic_upgrade_mode").empty()
+         || options->getBool("elastic_upgrade_backup"))
         && (nFailures > 3 || nAuthentications > 3))
         options->setExitStatus(S9sOptions::Failed);
 

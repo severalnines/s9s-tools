@@ -22,6 +22,11 @@ the original job had and will be executed the same way as new jobs are
 executed. If the \fB\-\^\-cluster-id=\fP command line option is used the given
 cluster will execute the job, if not, the clone will have the same cluster the 
 original job had.
+The CLI reads the source job before cloning and refuses an unreadable
+or ambiguous specification. To repeat an OpenSearch upgrade backup, run
+\fBs9s backup \-\-create \-\-elastic\-upgrade\-backup\fP again with the
+cluster, node and repository as described in
+.BR s9s-backup (1).
 
 .B EXAMPLE
 .nf

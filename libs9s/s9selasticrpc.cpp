@@ -253,7 +253,7 @@ namespace
                 : p(body)
             {
             }
-            bool parse(S9sRpcReply &reply)
+            bool object(S9sVariantMap &reply)
             {
                 S9sVariant result;
                 if (!value(result, 0) || !result.isVariantMap())
@@ -262,7 +262,11 @@ namespace
                 if (*p)
                     return false;
                 reply = result.toVariantMap();
-                return reply.contains("request_status")
+                return true;
+            }
+            bool parse(S9sRpcReply &reply)
+            {
+                return object(reply) && reply.contains("request_status")
                         && reply.at("request_status").isString()
                         && !reply.contains("requestStatus");
             }
@@ -340,6 +344,13 @@ namespace
                 && ReplyReader(response.c_str() + split + 4).parse(reply);
     }
 } // namespace
+
+bool
+S9sRpcClient::parseJobObject(const S9sString &json, S9sVariantMap &out)
+{
+    return json.size() == std::strlen(json.c_str())
+            && ReplyReader(json.c_str()).object(out);
+}
 
 // Login and Elastic calls use one pinned endpoint. Do not enter the generic
 // redirect, request recording, verbose output or stream parsing paths.

@@ -76,7 +76,8 @@ class S9sRpcClientPrivate
         S9sJSonHandler  m_callbackFunction;
         void           *m_callbackUserData;
         bool            m_authenticated;
-        
+        bool            m_cloneLookup = false;
+
         S9sVariantList  m_controllers;
         S9sVector<S9sController> m_servers;
         friend class S9sRpcClient;
